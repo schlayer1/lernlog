@@ -9,8 +9,7 @@ LernLOG soll an der Heimbürge das **selbstorganisierte Lernen** strukturieren: 
 
 ## 1. Zugang & Testmodus
 
-- **Live-App (Vercel):** `https://lernlog.vercel.app`
-  *(Hinweis: Falls beim Öffnen eine Vercel-Anmeldung erscheint, gibt Tim dir entweder die Freigabe in den Vercel-Einstellungen oder einen Direkt-Bypass-Link.)*
+- **Live-App (Vercel):** `https://lernlog.vercel.app` *(direkt ohne Vercel-Login aufrufbar)*
 - **GitHub-Repository:** `https://github.com/schlayer1/lernlog`
 - **Wie speichert diese Testfassung?**
   Ohne Cloud-Anbindung läuft LernLOG automatisch im **lokalen Testmodus** (Speicherung im eigenen Browser über LocalStorage + IndexedDB für echte Datei-Uploads). Du kannst also **gefahrlos alles ausprobieren, löschen, hochladen und verändern**.
