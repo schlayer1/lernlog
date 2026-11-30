@@ -1,100 +1,87 @@
-# Testanleitung für Lukas: LernLOG an der Heimbürge (Testfassung v1)
+# LernLOG v2 – Testanleitung für Lukas
 
-Hallo Lukas,
+**Test-Link (direkt ohne Login-Schranke öffnen):**
+https://lernlog.vercel.app
 
-danke, dass du dir Zeit für einen intensiven Testdurchlauf von **LernLOG** nimmst!
-LernLOG soll an der Heimbürge das **selbstorganisierte Lernen** strukturieren: Lehrkräfte stellen digitale Lernstrecken aus frei kombinierbaren Bausteinen zusammen, Schüler:innen arbeiten selbstständig (im Stationsarbeiten- oder Lerntheke-Modus), und Lehrkräfte behalten Lernstände, Wahlentscheidungen, adaptive Lernpfade sowie Abgaben sauber im Blick.
-
----
-
-## 1. Zugang & Testmodus
-
-- **Live-App (Vercel):** `https://lernlog.vercel.app` *(direkt ohne Vercel-Login aufrufbar)*
-- **GitHub-Repository:** `https://github.com/schlayer1/lernlog`
-- **Wie speichert diese Testfassung?**
-  Ohne Cloud-Anbindung läuft LernLOG automatisch im **lokalen Testmodus** (Speicherung im eigenen Browser über LocalStorage + IndexedDB für echte Datei-Uploads). Du kannst also **gefahrlos alles ausprobieren, löschen, hochladen und verändern**.
-- **Demo-Daten zurücksetzen:** Oben rechts in der Leiste findest du jederzeit den Button **`Demo-Reset`**, falls du wieder in den Ausgangszustand zurückmöchtest.
-- **Rollenwechsel mit 1 Klick:** Über die Schnellwechsel-Leiste oben kannst du direkt zwischen **`Lehrkraft`** und vier vorbereiteten Schüler:innen (**`Anna M. (7a)`**, **`Ben K. (7a)`**, **`Lea S. (7b)`**, **`Tom W. (7b)`**) wechseln.
-  *(Falls du das manuelle Login-Fenster testen willst: Das Lehrkraft-Testpasswort lautet `HBS2026`; Schüler:innen melden sich mit Klasse + 4-stelligem Kürzel wie `AMUE` oder per Name → automatische Kürzelgenerierung an.)*
+**Projekt:** HBS LernLOG – Adaptive Lernpfade, Förder-/Forder-Weichen & Lernbegleitung (Heimbürgeschule Kahla)  
+**Testziel:** Rückmeldung zur Alltagstauglichkeit, Verständlichkeit und Bedienbarkeit von Version 2 (Schüleransicht, Autor-Baukasten + KI, Lehrkraft-Begleitung + Live-Modus)  
+**Zeitaufwand:** ca. 15–20 Minuten
 
 ---
 
-## 2. Test-Durchlauf (ca. 15–20 Minuten)
+## 1. Wichtige Hinweise vorab
 
-### Szenario A: Schüler-Perspektive testen (ca. 6 Min.)
-1. **Als `Anna M. (7a · AMUE)` starten** (oben in der Schnellwechsel-Leiste anklicken).
-2. Öffne die Lernstrecke **„Brüche verstehen“** (*Stationsarbeiten*).
-   - Prüfe links den **Lernpfad**: `B1` ist erledigt, die **adaptive Verzweigung** hat automatisch `B2a · Vertiefung` (weil Annas Schwierigkeitsindex `< 3,5` war) geöffnet, während `B2b` ausgeblendet/nicht erforderlich ist.
-   - Klicke auf **`B2a · Vertiefung`** und hake die zweite Teilaufgabe ab → der Fortschritt springt auf **100 %**, und erst jetzt öffnet sich der **Wahlbaustein `B3`** („Wähle eine Option“).
-   - Wähle z. B. **`Aufgabe XY · Pizzabäckerei`**, teste dort:
-     - **„Alles erledigt (100 %)“**
-     - **„Persönliche Notizen“** (nur für Schüler:in sichtbar)
-     - **„Lernziel-Check“** (`Kann ich` / `Teilweise` / `Noch nicht`)
-     - Eine beliebige Datei (Bild/PDF/Text) unter **„Meine Lösung hochladen“** hochladen und wieder ansehen.
-   - Prüfe unten links die Box **„Mein Lern-Log & Ziel“** (Ziel-Datum, Vorhaben, Coaching-Hinweis der Lehrkraft).
-3. **Wechsle kurz zu `Lea S. (7b · LSCH)`**:
-   - Lea hat `B1` als schwieriger bewertet (Index `4,3 ≥ 3,5`) → prüfe, dass sich für sie statt `B2a` der Pfad **`B2b · Angeleitete Übung`** geöffnet hat!
-4. **Wechsle kurz zu `Ben K. (7a · BKOE)`** oder bleibe bei Anna bis Baustein **`B4 · Gemeinsamer Lerncheck`**:
-   - Probiere bei einer gesperrten Musterlösung oder bei `B4` (Gegenprüfung durch Lehrkraft) den Button **„Freigabe anfragen“** / **„Prüfung / Bestätigung anfragen“** aus.
-5. Teste zusätzlich die zweite Lernstrecke **„Mittelalter – Leben auf der Burg“** im Modus **Lerntheke** (alle Bausteine direkt offen).
+- **Kein Schul-Account nötig:** Oben rechts gibt es im Demo-/Testmodus die Rollen-Umschaltung (`Demo-Rolle`: **Schüler**, **Lehrkraft**, **Autor**). *(Hinweis: Im späteren produktiven Cloud-Betrieb wird diese Leiste automatisch ausgeblendet, sodass Schüler:innen nur noch ihren Kürzel-Code sehen – über `?demo=1` in der URL bleibt sie bei Bedarf erreichbar.)*
+- **Lokale Testdaten:** Alle Änderungen (Häkchen, Selbstchecks, Textantworten, neue Lernpfade, Notizen) werden sicher im Browser gespeichert. Über **„Demo zurücksetzen“** oben rechts lässt sich alles jederzeit auf den Ausgangszustand zurückstellen.
+- **Geschützte Schüler-Codes (`LMUE-47`):** Neue Lernenden-Kürzel erhalten automatisch eine zweistellige Prüf-Endung (z. B. `LMUE-47`), damit niemand durch Ausprobieren fremde Lernstände öffnet. Bestehende 4-stellige Demo-Kürzel wie `ANMU` funktionieren rückwärtskompatibel weiter.
+- **KI-Assistent (Gemini) & eigener Key (BYOK):** Im Autor-Modus gibt es jetzt einen KI-Assistenten. Falls auf dem Server noch kein zentraler Schul-API-Key hinterlegt ist, erscheint ein Hinweis mit dem Button **„Eigenen Key (BYOK) hinterlegen“** – damit lässt sich bei Bedarf jederzeit ein eigener kostenloser Gemini-API-Key lokal im Browser nutzen.
 
 ---
 
-### Szenario B: Lehrkraft – Begleiten & Rückmelden (`3 · Begleiten`) (ca. 6 Min.)
-1. Wechsle oben wieder auf **`Lehrkraft`** und klicke auf den Tab **`3 · Begleiten & Klassenübersicht`**.
-2. **Offene Anfragen (gelbe Box oben):**
-   - In Klasse `7a` liegt eine offene Freigabe-Anfrage von Ben K. vor; wechsle auch auf Klasse **`7b`**, dort wartet **Tom W.** auf die Gegenprüfung seines Bausteins `B4`.
-   - Teste den **1-Klick-Button** (`Lösung freigeben` / `Bestätigen`).
-3. **Strikte Klassentrennung prüfen:**
-   - Vergleiche in derselben Lernstrecke „Brüche verstehen“ die Ansicht für **Klasse `7a`** und **Klasse `7b`** – Stände, Abgaben und Durchschnitts-Schwierigkeitsindizes bleiben sauber getrennt.
-4. **Abgaben, Schnell-Feedback & interne Notiz prüfen:**
-   - Öffne bei einem Schüler die Abgaben (Button **`1 neu`** / **`Abgaben`**):
-     - Sieh dir die eingereichte Datei an, nutze einen der **Feedback-Schnellbausteine** (oder lege mit `+ Baustein` einen eigenen an) und speichere eine Rückmeldung.
-     - Teste das Feld **„Coaching-Hinweis“** und das Feld **„Vertrauliche Lehrkraft-Notiz (Nur Lehrkräfte)“**.
-   - Wechsle kurz in die Schüleransicht dieses Schülers und prüfe, ob die Rückmeldung + „Gesehen“-Badge dort ankommen (und ob die vertrauliche Lehrkraft-Notiz dort zuverlässig unsichtbar bleibt!).
-5. **Druckbaren Lernbericht testen:**
-   - Klicke in der Übersicht rechts in einer Schülerzeile auf **`Bericht`** → prüfe die Druckvorschau (**Bericht drucken / als PDF speichern**).
-6. **Klassenweite Lösungsfreigabe testen:**
-   - Klicke oben auf **`Musterlösungen freigeben`** und teste die Freigabe für eine ganze Klasse oder einzelne Schüler:innen.
+## 2. Teil A: Schüler-Perspektive testen (ca. 6 Min)
+
+1. Stelle oben rechts sicher, dass **Demo-Rolle: Schüler** aktiv ist (Demo-Profil: *Anna M.*, Kürzel `ANMU`, Klasse `7a`).
+2. Prüfe die Übersicht auf dem ersten Blick:
+   - Siehst du oben den **visuellen Lernpfad-Stepper** und den kompakten **„Weiter: … →“-Button**?
+   - Teste auf einem schmalen Fenster/Smartphone-Format die **einklappbare Pfad-Leiste**.
+3. Öffne einen Baustein und teste die neuen Lernwerkzeuge:
+   - **Fokus-Timer:** Starte oben den eingebauten Timer (Standard: geschätzte Minuten bzw. 15 Min) und prüfe Pause/Reset.
+   - **Formatierte Aufgaben & Merksätze:** Schau dir Überschriften, Aufzählungen und hervorgehobene `Merksatz`-Boxen an.
+   - **Abgabe-Optionen:**
+     - Gib eine **Direkt-Textantwort** direkt im Browser ab (ohne Dateiupload) und speichere sie.
+     - Teste zusätzlich **„Datei hochladen“** bzw. auf dem Tablet/Handy **„Heft abfotografieren“**.
+   - **Selbstcheck + Stilles Hilfe-Signal:**
+     - Setze den Selbstcheck (*„Sicher“ / „Braucht Übung“ / „Noch offen“*).
+     - Klicke auf **„Ich brauche Hilfe“** (stilles Signal ans Lehrer-Pult, ohne sich melden zu müssen) und füge optional einen kurzen Hinweis hinzu.
+   - **Adaptive Verzweigung:** Öffne die **Check-Aufgabe** (`Check: Brüche im Alltag`). Wähle bewusst eine Förder- oder Forder-Option und prüfe, ob der **Basis- / Förder- / Forder-Pfad** sauber umschaltet (inkl. mehrerer Bausteine im Zweig, falls vorhanden).
+4. **Kürzel-Anmeldung testen:** Klicke oben auf **„Anmelden“**, probiere den Code `LMUE-47` bzw. erstelle testweise ein neues Profil (erzeugt automatisch ein geschütztes `XXXX-NN`-Kürzel) und prüfe das Login-Erlebnis.
 
 ---
 
-### Szenario C: Lehrkraft – Eigene Lernstrecke erstellen (`1 · Erstellen`) (ca. 5 Min.)
-1. Wechsle in den Tab **`1 · Erstellen & Lernstrecken`** und klicke auf **`+ Neue Lernstrecke`**.
-2. Lege eine kurze Test-Lernstrecke für dein eigenes Fach an:
-   - Weise sie einer oder mehreren Klassen/Jahrgängen zu.
-   - Baue mindestens einen **Standard-Baustein** (mit gemischten Materialien, Niveaustufe, Teilaufgaben, Tipp und Musterlösung mit einer der 4 Sichtbarkeitsregeln) sowie optional eine **Wahlbaustein-Gruppe** oder **Adaptive Verzweigung** ein.
-   - Veröffentliche die Lernstrecke.
-3. Teste **`Teilen & QR-Code`** (QR-Icon auf der Karte) sowie **`Kopieren (ohne Schülerstände)`** und **`Als Vorlage sichern`**.
+## 3. Teil B: Lehrkraft-Begleitung & Live-Modus (ca. 6 Min)
+
+1. Wechsle oben rechts auf **Demo-Rolle: Lehrkraft** und wähle den Demo-Lernpfad für Klasse `7a`.
+2. **Live-Modus & Fokus-Filter testen:**
+   - Siehst du oben das **stille Hilfe-Signal** (z. B. von *Ben K.* bzw. deinen eigenen Hilfe-Klick aus Teil A)?
+   - Aktiviere den Fokus-Filter **„Wer braucht mich gerade?“** – blendet die Matrix zuverlässig auf Schüler:innen mit Hilfebedarf, offenen Abgaben oder „Braucht Übung“-Bausteinen ein?
+   - Schalte den **Live-Modus** (automatische Synchronisation) an/aus und teste den manuellen Refresh.
+3. **Neuer Schüler-Begleit-Drawer (alles an einem Ort):**
+   - Klicke in der Übersicht direkt auf einen **Schülernamen** (z. B. *Anna M.* oder *Ben K.*).
+   - Teste die **4 Reiter** im seitlichen Begleit-Drawer:
+     1. **Übersicht & Check:** Fortschritt, aktiver Pfad, ggf. Hilferuf direkt als **„Erledigt“** abhaken.
+     2. **Abgaben & Feedback:** Sowohl **Direkt-Textantworten** als auch Datei-Abgaben sichten, als *„Gesehen“* markieren und mit einem Klick über **Schnipsel (z. B. Lob / Tipp / Bitte nochmal prüfen)** beantworten.
+     3. **Lernplan & Coaching:** Verbindliches Coaching-Ziel & Termin festlegen.
+     4. **Vertrauliche Notiz:** Interne Förder-/Elterngesprächs-Notiz speichern (für Schüler:innen unsichtbar).
+4. **Klassenliste & Druck-/Export-Funktionen:**
+   - Öffne **„Klassen & Kürzel“**: Füge probeweise 3–4 Namen per **Copy & Paste** ein (eine Zeile pro Name), lass daraus automatisch geschützte `XXXX-NN`-Codes generieren und öffne die **Druckansicht für A4-Ausschneidekärtchen**.
+   - Teste in der Klassenübersicht **„CSV-Export“** (Excel-kompatibles Semikolon-Format) sowie **„Übersicht drucken“**.
 
 ---
 
-### Szenario D: Geräte-Check (kurz)
-- Falls ein **iPad** oder **Smartphone** griffbereit liegt: Öffne den Link dort und prüfe Lesbarkeit, Touch-Bedienung (Buttons, Checklisten, Modals) und Seitenaufteilung.
+## 4. Teil C: Autor-Baukasten, Live-Vorschau & KI-Assistent (ca. 5 Min)
+
+1. Wechsle oben rechts auf **Demo-Rolle: Autor** und öffne den Lernpfad-Editor.
+2. **Drag-and-Drop & Verzweigung:**
+   - Sortiere Lernpfad-Stationen per **Drag-and-Drop** um.
+   - Öffne eine Check-Verzweigung und prüfe, ob du **mehrere Bausteine hintereinander** in den Förder-/Forder-Zweig einfügen und wieder löschen kannst (`+ Baustein`).
+3. **Baustein-Editor & Formatierung:**
+   - Öffne einen Baustein und teste die **Formatierungs-Leiste** (`Fett`, `Kursiv`, `Liste`, `Merksatz`) zusammen mit der direkten Vorschau.
+   - *(Falls KI-Key aktiv oder BYOK genutzt wird)* Teste **„Mit KI differenzieren“**, um automatisch eine Förder-/Forder-Variante vorzuschlagen.
+4. **Live-Schülervorschau im Editor:**
+   - Klicke direkt im Lernpfad-Editor auf **„Schüler-Vorschau“** und prüfe, ob sich dein gerade bearbeiteter Lernpfad sofort realistisch aus Schüler-Sicht durchklicken lässt, ohne die Rolle wechseln zu müssen.
+5. **KI-Lernpfad-Assistent:**
+   - Öffne **„Mit KI entwerfen“**, prüfe Thema/Klassenstufe/Niveaus und ob der Ablauf inkl. BYOK-Hinweis verständlich ist.
 
 ---
 
-## 3. Rückmeldebogen für Lukas (gerne kurz ausfüllen & zurücksenden)
+## 5. Kurzes Rückmelde-Protokoll (5 Fragen an dich)
 
-1. **Verständlichkeit & Einstieg:**
-   - Hast du dich sowohl in der Schüler- als auch in der Lehrkraftansicht sofort zurechtgefunden? Wo hat eine Beschriftung oder ein Hinweis gefehlt?
-   - *Deine Rückmeldung:* …
+Bitte antworte Tim einfach kurz per Sprachnachricht, E-Mail oder Stichpunkten zu diesen 5 Punkten:
 
-2. **Didaktischer Ablauf (Erstellen → Lernen → Begleiten):**
-   - Fühlen sich **Stationsarbeiten**, **Lerntheke**, **Wahlbausteine** und **Adaptive Verzweigungen** im Schulalltag praktikabel an?
-   - Was war besonders hilfreich (z. B. Schwierigkeitsindex, Freigabe-Anfragen, Gegenprüfung, Lernbericht, Schnell-Feedback)?
-   - *Deine Rückmeldung:* …
-
-3. **Was fehlt oder stört im Unterrichtsalltag noch?**
-   - Gibt es Klickwege, die zu umständlich sind (z. B. beim Erstellen von Bausteinen oder beim Korrigieren von Abgaben)?
-   - *Deine Rückmeldung:* …
-
-4. **Fehler / Bugs / Darstellungsprobleme:**
-   - Auf welchem Gerät / Browser getestet? Gab es Fehler, abgeschnittene Elemente oder unerwartetes Verhalten?
-   - *Deine Rückmeldung:* …
-
-5. **Einordnung für den nächsten Schritt (Appportal):**
-   - Würdest du LernLOG später lieber **direkt als integriertes Tool im HBS-Appportal** sehen (so wie Tafel/Menti/Kahoot) oder als **eigenständige App mit eigener Kachel** im Appportal? Warum?
-   - *Deine Einschätzung:* …
+1. **Erster Eindruck & Schülerführung:** Finden sich Schüler:innen dank Stepper, „Weiter“-Button, Fokus-Timer und Direkt-Textantwort ohne lange Erklärung zurecht?
+2. **Klassenalltag & Live-Begleitung:** Hilft dir der neue Schüler-Begleit-Drawer (4 Tabs) zusammen mit dem Hilfe-Signal und dem Filter *„Wer braucht mich gerade?“* im Unterricht wirklich weiter?
+3. **Kürzel & Vorbereitung:** Taugen der Copy-&-Paste-Klassenimport, die `LMUE-47`-Codes und die druckbaren A4-Kärtchen für deinen eigenen Unterrichtsstart?
+4. **Baukasten & Live-Vorschau:** Fehlt beim Erstellen/Anpassen von Lernpfaden (Drag-and-Drop, Merksätze, mehrere Verzweigungs-Bausteine, KI-Hilfe) noch eine konkrete Funktion?
+5. **Was hat gehakt?** Gab es einen Moment, in dem etwas unklar war, nicht gespeichert wurde oder optisch verrutscht ist?
 
 Vielen Dank fürs Testen!

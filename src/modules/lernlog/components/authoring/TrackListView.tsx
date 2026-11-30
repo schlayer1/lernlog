@@ -9,7 +9,9 @@ import {
   Plus,
   QrCode,
   Search,
+  Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { LearningTrack, LernLogTemplate } from '../../types/lernlog';
 import { HbsBadge, HbsButton, HbsCard } from '../ui/HbsUi';
@@ -28,6 +30,8 @@ interface TrackListViewProps {
   onCreateFromTemplate: (tpl: LernLogTemplate) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onOpenOverview: (trackId: string) => void;
+  onOpenAiAssistant: () => void;
+  onOpenClassRoster: () => void;
 }
 
 export const TrackListView: React.FC<TrackListViewProps> = ({
@@ -42,6 +46,8 @@ export const TrackListView: React.FC<TrackListViewProps> = ({
   onCreateFromTemplate,
   onDeleteTemplate,
   onOpenOverview,
+  onOpenAiAssistant,
+  onOpenClassRoster,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
@@ -76,8 +82,14 @@ export const TrackListView: React.FC<TrackListViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <HbsButton variant="secondary" onClick={onOpenClassRoster}>
+            <Users className="w-4 h-4" /> Klassen &amp; Kürzel
+          </HbsButton>
           <HbsButton variant="secondary" onClick={() => setShowTemplates(true)}>
             <BookCopy className="w-4 h-4" /> Vorlagen ({templates.length})
+          </HbsButton>
+          <HbsButton variant="teal" onClick={onOpenAiAssistant}>
+            <Sparkles className="w-4 h-4" /> Mit KI entwerfen
           </HbsButton>
           <HbsButton variant="primary" onClick={onCreateNew}>
             <Plus className="w-4 h-4" /> Neue Lernstrecke

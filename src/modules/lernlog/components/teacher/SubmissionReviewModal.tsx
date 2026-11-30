@@ -269,7 +269,9 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({
                       {mod?.title || sub.moduleId} · {sub.targetLabel}
                     </div>
                     <div className="text-sm sm:text-base font-extrabold text-hbs-slate-dark">
-                      {sub.fileRef.name}
+                      {sub.submissionKind === 'text' || !sub.fileRef
+                        ? 'Direkt-Textantwort'
+                        : sub.fileRef.name}
                     </div>
                     <div className="text-[11px] text-hbs-slate-muted">
                       Eingereicht am{' '}
@@ -278,17 +280,19 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <HbsButton
-                      variant="primary"
-                      onClick={() =>
-                        setPreviewFile({
-                          title: `${progress.studentName}: ${sub.fileRef.name}`,
-                          fileRef: sub.fileRef,
-                        })
-                      }
-                    >
-                      <Eye className="w-4 h-4" /> Öffnen / Laden
-                    </HbsButton>
+                    {sub.fileRef ? (
+                      <HbsButton
+                        variant="primary"
+                        onClick={() =>
+                          setPreviewFile({
+                            title: `${progress.studentName}: ${sub.fileRef!.name}`,
+                            fileRef: sub.fileRef!,
+                          })
+                        }
+                      >
+                        <Eye className="w-4 h-4" /> Öffnen / Laden
+                      </HbsButton>
+                    ) : null}
 
                     <HbsButton
                       variant={sub.seenByTeacher ? 'teal' : 'secondary'}
@@ -303,6 +307,12 @@ export const SubmissionReviewModal: React.FC<SubmissionReviewModalProps> = ({
                     </HbsButton>
                   </div>
                 </div>
+
+                {sub.textAnswer ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-hbs-slate-dark whitespace-pre-wrap leading-relaxed">
+                    {sub.textAnswer}
+                  </div>
+                ) : null}
 
                 <div className="pt-2 border-t border-slate-100 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">

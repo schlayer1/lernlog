@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   GitBranch,
   GitFork,
@@ -90,6 +92,7 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
   const [goalReflectionDraft, setGoalReflectionDraft] = useState(
     progress?.learningPlanGoal?.reflection || ''
   );
+  const [mobilePathOpen, setMobilePathOpen] = useState(false);
 
   useEffect(() => {
     setGoalTextDraft(progress?.learningPlanGoal?.goalText || '');
@@ -222,7 +225,43 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
       targetType: params.targetType,
       targetId: params.targetId,
       targetLabel: params.targetLabel,
+      submissionKind: 'file',
       fileRef,
+      submittedAt: Date.now(),
+      seenByTeacher: false,
+    };
+    const updated: StudentTrackProgress = {
+      ...base,
+      moduleStates: {
+        ...base.moduleStates,
+        [activeEntry.module.id]: {
+          ...(base.moduleStates[activeEntry.module.id] || emptyModuleState()),
+          openedAt:
+            base.moduleStates[activeEntry.module.id]?.openedAt || Date.now(),
+        },
+      },
+      submissions: [newSub, ...base.submissions],
+      updatedAt: Date.now(),
+    };
+    await onSaveProgress(updated, true);
+  };
+
+  const handleSubmitTextAnswer = async (params: {
+    targetType: 'material' | 'subtask' | 'module';
+    targetId: string;
+    targetLabel: string;
+    textAnswer: string;
+  }) => {
+    if (!activeEntry) return;
+    const base = ensureProgress();
+    const newSub: StudentSubmission = {
+      id: createId('sub'),
+      moduleId: activeEntry.module.id,
+      targetType: params.targetType,
+      targetId: params.targetId,
+      targetLabel: params.targetLabel,
+      submissionKind: 'text',
+      textAnswer: params.textAnswer,
       submittedAt: Date.now(),
       seenByTeacher: false,
     };
@@ -245,7 +284,7 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
   const handleDeleteSubmission = async (submissionId: string) => {
     const base = ensureProgress();
     const target = base.submissions.find((s) => s.id === submissionId);
-    if (target) {
+    if (target?.fileRef) {
       await onDeleteFile(target.fileRef);
     }
     const updated: StudentTrackProgress = {
@@ -255,6 +294,17 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
     };
     await onSaveProgress(updated, true);
   };
+
+  const nextUnlockedEntry = useMemo(() => {
+    if (!activeEntry) return undefined;
+    const idx = evaluation.relevantModules.findIndex(
+      (m) => m.module.id === activeEntry.module.id
+    );
+    if (idx < 0) return undefined;
+    return evaluation.relevantModules
+      .slice(idx + 1)
+      .find((m) => m.unlockState === 'unlocked');
+  }, [activeEntry, evaluation.relevantModules]);
 
   return (
     <div className="space-y-5">
@@ -296,13 +346,48 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
         </div>
       </div>
 
+      {/* Klappbare Mobile-Navigation (< lg) */}
+      <div className="lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePathOpen((v) => !v)}
+          className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-white border border-hbs-slate-border shadow-hbs-card flex items-center justify-between gap-2 text-left"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-hbs-blue">
+              Lernpfad ({evaluation.completedRelevantCount}/{evaluation.totalRelevantCount} erledigt)
+            </div>
+            <div className="text-sm font-black text-hbs-slate-dark truncate">
+              {activeEntry?.module.title || 'Baustein auswählen'}
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-hbs-blue shrink-0">
+            {mobilePathOpen ? (
+              <>
+                Zuklappen <ChevronUp className="w-4 h-4" />
+              </>
+            ) : (
+              <>
+                Pfad öffnen <ChevronDown className="w-4 h-4" />
+              </>
+            )}
+          </span>
+        </button>
+      </div>
+
       {/* Main Split: Lernpfad Sidebar + Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-4 xl:col-span-4 space-y-3">
+        <div
+          className={`lg:col-span-4 xl:col-span-4 space-y-3 ${
+            mobilePathOpen ? 'block' : 'hidden lg:block'
+          }`}
+        >
           <HbsCard className="p-4 space-y-3">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-hbs-slate-muted">
               Dein Lernweg
             </h3>
+
+            <div className="relative pl-5 space-y-3 before:content-[''] before:absolute before:left-[9px] before:top-3 before:bottom-3 before:w-0.5 before:bg-hbs-slate-border">
 
             {evaluation.nodes.map((evNode, idx) => {
               if (evNode.node.kind === 'module') {
@@ -505,6 +590,7 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
                 </div>
               );
             })}
+            </div>
           </HbsCard>
 
           {/* #6 Persönlicher Lernplan / Zielvereinbarung */}
@@ -612,9 +698,19 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
               submissions={progress?.submissions || []}
               releaseConfig={releaseConfig}
               unlockRequests={progress?.unlockRequests || []}
+              helpRequest={progress?.helpRequest}
               studentCode={user.studentCode || ''}
               enableDifficultyReflection={track.enableDifficultyReflection}
               isDecisionSource={activeEntry.isDecisionSource}
+              nextModuleTitle={nextUnlockedEntry?.module.title}
+              onGoToNextModule={
+                nextUnlockedEntry
+                  ? () => {
+                      openModule(nextUnlockedEntry);
+                      setMobilePathOpen(false);
+                    }
+                  : undefined
+              }
               onToggleSubtask={(subtaskId) => {
                 mutateActiveModuleState((cur) => {
                   const exists = cur.completedSubtaskIds.includes(subtaskId);
@@ -689,7 +785,28 @@ export const StudentTrackView: React.FC<StudentTrackViewProps> = ({
                   true
                 );
               }}
+              onToggleHelpRequest={async ({ active, message }) => {
+                if (!activeEntry) return;
+                const base = ensureProgress();
+                await onSaveProgress(
+                  {
+                    ...base,
+                    helpRequest: active
+                      ? {
+                          active: true,
+                          moduleId: activeEntry.module.id,
+                          moduleTitle: activeEntry.module.title,
+                          message,
+                          requestedAt: Date.now(),
+                        }
+                      : undefined,
+                    updatedAt: Date.now(),
+                  },
+                  true
+                );
+              }}
               onUploadSubmission={handleUploadSubmission}
+              onSubmitTextAnswer={handleSubmitTextAnswer}
               onDeleteSubmission={handleDeleteSubmission}
               resolveFileUrl={resolveFileUrl}
             />

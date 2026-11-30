@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { GraduationCap, Key, UserPlus, Users } from 'lucide-react';
 import { LernLogUser, StudentRecord } from '../../types/lernlog';
-import { generateStudentCode, normalizeStudentCode } from '../../utils/studentCode';
+import {
+  generateProtectedStudentCode,
+  normalizeStudentCode,
+} from '../../utils/studentCode';
 import { HbsButton, HbsModal } from '../ui/HbsUi';
 
 export const SCHOOL_CLASSES = [
@@ -45,7 +48,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const previewCode = useMemo(() => generateStudentCode(nameInput), [nameInput]);
+  const existingCodesInClass = useMemo(
+    () =>
+      existingStudents
+        .filter((s) => s.classId.toLowerCase() === classId.toLowerCase())
+        .map((s) => s.studentCode),
+    [existingStudents, classId]
+  );
+
+  const previewCode = useMemo(
+    () => generateProtectedStudentCode(nameInput, existingCodesInClass),
+    [nameInput, existingCodesInClass]
+  );
 
   const handleExistingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

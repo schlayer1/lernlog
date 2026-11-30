@@ -41,6 +41,43 @@
     background: #ffffff;
   }
 
+  body.printing-lernlog-cards * {
+    visibility: hidden;
+  }
+
+  body.printing-lernlog-cards #lernlog-printable-cards,
+  body.printing-lernlog-cards #lernlog-printable-cards * {
+    visibility: visible;
+  }
+
+  body.printing-lernlog-cards #lernlog-printable-cards {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-height: none !important;
+    overflow: visible !important;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8mm;
+  }
+
+  body.printing-lernlog-matrix * {
+    visibility: hidden;
+  }
+
+  body.printing-lernlog-matrix #lernlog-printable-matrix,
+  body.printing-lernlog-matrix #lernlog-printable-matrix * {
+    visibility: visible;
+  }
+
+  body.printing-lernlog-matrix #lernlog-printable-matrix {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+  }
+
   .print-avoid-break {
     page-break-inside: avoid;
     break-inside: avoid;

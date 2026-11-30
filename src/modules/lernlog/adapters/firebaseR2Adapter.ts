@@ -5,6 +5,7 @@ import {
   Firestore,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   setDoc,
   where,
@@ -129,6 +130,22 @@ export class FirebaseR2LernLogAdapter implements LernLogBackendAdapter {
       : query(colRef, where('trackId', '==', trackId));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as StudentTrackProgress);
+  }
+
+  subscribeProgressForTrack(
+    trackId: string,
+    classId: string,
+    onChange: (list: StudentTrackProgress[]) => void
+  ): () => void {
+    const colRef = collection(this.db, LERNLOG_COLLECTIONS.progress);
+    const q = query(
+      colRef,
+      where('trackId', '==', trackId),
+      where('classId', '==', classId)
+    );
+    return onSnapshot(q, (snap) => {
+      onChange(snap.docs.map((d) => d.data() as StudentTrackProgress));
+    });
   }
 
   async saveProgress(

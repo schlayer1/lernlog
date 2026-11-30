@@ -136,11 +136,21 @@ export interface StudentSubmission {
   targetType: 'material' | 'subtask' | 'module';
   targetId: string;
   targetLabel: string;
-  fileRef: StoredFileRef;
+  submissionKind?: 'file' | 'text';
+  fileRef?: StoredFileRef;
+  textAnswer?: string;
   submittedAt: number;
   seenByTeacher: boolean;
   teacherFeedback?: string;
   feedbackAt?: number;
+}
+
+export interface HelpRequest {
+  active: boolean;
+  moduleId: string;
+  moduleTitle: string;
+  message?: string;
+  requestedAt: number;
 }
 
 export interface UnlockRequest {
@@ -175,6 +185,7 @@ export interface StudentTrackProgress {
   unlockRequests?: UnlockRequest[];
   teacherPrivateNotes?: Record<string, string>;
   learningPlanGoal?: LearningPlanGoal;
+  helpRequest?: HelpRequest;
   updatedAt: number;
 }
 

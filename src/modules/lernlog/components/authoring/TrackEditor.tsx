@@ -6,11 +6,14 @@ import {
   BookCopy,
   Check,
   Edit3,
+  Eye,
   GitBranch,
   GitFork,
+  GripVertical,
   Layers,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,16 +25,18 @@ import {
   LearningTrack,
   LernLogTemplate,
   StoredFileRef,
+  StudentTrackProgress,
   TrackMode,
   TrackNode,
 } from '../../types/lernlog';
 import { cloneModuleWithFreshIds } from '../../engine/progressEngine';
 import { createId } from '../../utils/studentCode';
 import { SCHOOL_CLASSES } from '../auth/LoginModal';
-import { HbsBadge, HbsButton, HbsCard } from '../ui/HbsUi';
+import { HbsBadge, HbsButton, HbsCard, HbsModal } from '../ui/HbsUi';
 import { LevelBadge } from '../ui/LevelBadge';
 import { ModuleEditorModal } from './ModuleEditorModal';
 import { TemplatesLibraryModal } from './TemplatesLibraryModal';
+import { StudentTrackView } from '../student/StudentTrackView';
 
 const SUBJECT_PRESETS = [
   'Mathematik',
@@ -66,8 +71,10 @@ interface TrackEditorProps {
   onDeleteTemplate: (templateId: string) => Promise<void>;
   onUploadFile: (
     file: File,
-    scope: 'materials' | 'solutions'
+    scope: 'materials' | 'solutions' | 'submissions'
   ) => Promise<StoredFileRef>;
+  resolveFileUrl: (ref: StoredFileRef) => Promise<string | null>;
+  onOpenAiAssistant?: () => void;
 }
 
 type EditingModuleTarget =
@@ -108,6 +115,8 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
   onSaveModuleTemplate,
   onDeleteTemplate,
   onUploadFile,
+  resolveFileUrl,
+  onOpenAiAssistant,
 }) => {
   const [draft, setDraft] = useState<LearningTrack>(() =>
     JSON.parse(JSON.stringify(track))
@@ -116,6 +125,11 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
     null
   );
   const [showModuleTemplates, setShowModuleTemplates] = useState(false);
+  const [showStudentPreview, setShowStudentPreview] = useState(false);
+  const [previewProgress, setPreviewProgress] = useState<
+    StudentTrackProgress | undefined
+  >(undefined);
+  const [draggedNodeIdx, setDraggedNodeIdx] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
 
   const availableSourceModules = useMemo(() => {
@@ -273,6 +287,20 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenAiAssistant && (
+            <HbsButton variant="secondary" onClick={onOpenAiAssistant}>
+              <Sparkles className="w-4 h-4 text-hbs-teal" /> KI-Assistent
+            </HbsButton>
+          )}
+          <HbsButton
+            variant="secondary"
+            onClick={() => {
+              setPreviewProgress(undefined);
+              setShowStudentPreview(true);
+            }}
+          >
+            <Eye className="w-4 h-4 text-hbs-blue" /> Schüler-Vorschau
+          </HbsButton>
           <HbsButton
             variant="secondary"
             disabled={saving}
@@ -285,7 +313,7 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
             disabled={saving}
             onClick={() => handlePersist(true)}
           >
-            <Check className="w-4 h-4" /> Veröffentlichen & speichern
+            <Check className="w-4 h-4" /> Veröffentlichen &amp; speichern
           </HbsButton>
         </div>
       </div>
@@ -555,10 +583,34 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
                 {draft.nodes.map((node, idx) => (
                   <div
                     key={node.id}
-                    className="p-4 rounded-2xl border border-hbs-slate-border bg-hbs-bg/50 space-y-3"
+                    draggable
+                    onDragStart={() => setDraggedNodeIdx(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (draggedNodeIdx === null || draggedNodeIdx === idx) return;
+                      setDraft((p) => {
+                        const copy = [...p.nodes];
+                        const [moved] = copy.splice(draggedNodeIdx, 1);
+                        copy.splice(idx, 0, moved);
+                        return { ...p, nodes: copy };
+                      });
+                      setDraggedNodeIdx(null);
+                    }}
+                    onDragEnd={() => setDraggedNodeIdx(null)}
+                    className={`p-4 rounded-2xl border bg-hbs-bg/50 space-y-3 transition-all ${
+                      draggedNodeIdx === idx
+                        ? 'border-hbs-blue ring-2 ring-hbs-blue/25 opacity-75'
+                        : 'border-hbs-slate-border'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
+                        <span
+                          title="Zum Umsortieren ziehen"
+                          className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-hbs-blue p-1"
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </span>
                         <span className="w-7 h-7 rounded-full bg-hbs-blue text-white text-xs font-black flex items-center justify-center shrink-0">
                           {idx + 1}
                         </span>
@@ -827,21 +879,61 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
                                 <span className="text-xs font-bold text-hbs-slate-dark truncate">
                                   {bMod.title}
                                 </span>
-                                <HbsButton
-                                  variant="secondary"
-                                  onClick={() =>
-                                    setEditingTarget({
-                                      kind: 'branch',
-                                      nodeIndex: idx,
-                                      side: 'below',
-                                      branchIndex: bIdx,
-                                    })
-                                  }
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </HbsButton>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <HbsButton
+                                    variant="secondary"
+                                    onClick={() =>
+                                      setEditingTarget({
+                                        kind: 'branch',
+                                        nodeIndex: idx,
+                                        side: 'below',
+                                        branchIndex: bIdx,
+                                      })
+                                    }
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </HbsButton>
+                                  {node.belowBranch.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nodes = [...draft.nodes];
+                                        nodes[idx] = {
+                                          ...node,
+                                          belowBranch: node.belowBranch.filter(
+                                            (_, i) => i !== bIdx
+                                          ),
+                                        };
+                                        setDraft({ ...draft, nodes });
+                                      }}
+                                      aria-label="Zweigbaustein löschen"
+                                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nodes = [...draft.nodes];
+                                nodes[idx] = {
+                                  ...node,
+                                  belowBranch: [
+                                    ...node.belowBranch,
+                                    createEmptyModule(
+                                      `Vertiefung ${node.belowBranch.length + 1}`
+                                    ),
+                                  ],
+                                };
+                                setDraft({ ...draft, nodes });
+                              }}
+                              className="w-full min-h-[36px] rounded-lg border border-dashed border-hbs-teal/40 text-[11px] font-bold text-hbs-teal-deep hover:bg-hbs-teal-light/40"
+                            >
+                              + Baustein in diesem Pfad
+                            </button>
                           </div>
 
                           {/* At or Above Threshold */}
@@ -867,21 +959,62 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
                                 <span className="text-xs font-bold text-hbs-slate-dark truncate">
                                   {bMod.title}
                                 </span>
-                                <HbsButton
-                                  variant="secondary"
-                                  onClick={() =>
-                                    setEditingTarget({
-                                      kind: 'branch',
-                                      nodeIndex: idx,
-                                      side: 'at_or_above',
-                                      branchIndex: bIdx,
-                                    })
-                                  }
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </HbsButton>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <HbsButton
+                                    variant="secondary"
+                                    onClick={() =>
+                                      setEditingTarget({
+                                        kind: 'branch',
+                                        nodeIndex: idx,
+                                        side: 'at_or_above',
+                                        branchIndex: bIdx,
+                                      })
+                                    }
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </HbsButton>
+                                  {node.atOrAboveBranch.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nodes = [...draft.nodes];
+                                        nodes[idx] = {
+                                          ...node,
+                                          atOrAboveBranch:
+                                            node.atOrAboveBranch.filter(
+                                              (_, i) => i !== bIdx
+                                            ),
+                                        };
+                                        setDraft({ ...draft, nodes });
+                                      }}
+                                      aria-label="Zweigbaustein löschen"
+                                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nodes = [...draft.nodes];
+                                nodes[idx] = {
+                                  ...node,
+                                  atOrAboveBranch: [
+                                    ...node.atOrAboveBranch,
+                                    createEmptyModule(
+                                      `Übung ${node.atOrAboveBranch.length + 1}`
+                                    ),
+                                  ],
+                                };
+                                setDraft({ ...draft, nodes });
+                              }}
+                              className="w-full min-h-[36px] rounded-lg border border-dashed border-hbs-amber/50 text-[11px] font-bold text-hbs-amber-dark hover:bg-hbs-amber-light/40"
+                            >
+                              + Baustein in diesem Pfad
+                            </button>
                           </div>
                         </div>
 
@@ -921,6 +1054,42 @@ export const TrackEditor: React.FC<TrackEditorProps> = ({
         }}
         onDeleteTemplate={onDeleteTemplate}
       />
+
+      {/* Live-Schülervorschau (verändert keine echten Schülerdaten) */}
+      <HbsModal
+        isOpen={showStudentPreview}
+        onClose={() => setShowStudentPreview(false)}
+        title="Live-Schülervorschau (Simulation)"
+        subtitle="Interaktiver Testlauf deiner Lernstrecke – Änderungen hier werden nicht gespeichert"
+        maxWidthClass="max-w-6xl"
+        footer={
+          <HbsButton
+            variant="secondary"
+            onClick={() => setShowStudentPreview(false)}
+          >
+            Vorschau schließen
+          </HbsButton>
+        }
+      >
+        <StudentTrackView
+          track={draft}
+          user={{
+            role: 'student',
+            id: 'preview_student',
+            displayName: 'Vorschau-Schüler:in',
+            classId: '7a',
+            studentCode: 'PREV-00',
+          }}
+          progress={previewProgress}
+          onBack={() => setShowStudentPreview(false)}
+          onSaveProgress={async (updated) => {
+            setPreviewProgress(updated);
+          }}
+          onUploadFile={(file, scope) => onUploadFile(file, scope)}
+          onDeleteFile={async () => undefined}
+          resolveFileUrl={resolveFileUrl}
+        />
+      </HbsModal>
     </div>
   );
 };

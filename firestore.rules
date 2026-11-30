@@ -5,8 +5,8 @@ rules_version = '2';
 // =============================================================================
 //
 // DE: Sicherheitsmodell (Niedrigschwellige Schul-Authentifizierung / school-student-auth):
-// - LernLOG nutzt das verbindliche HBS-Kürzel-Modell für Schüler:innen (z. B. "LMUE" +
-//   Klassen-ID "7a", ohne E-Mail-/Passwort-Login) sowie eine App-seitige Lehrkraft-PIN.
+// - LernLOG nutzt das verbindliche HBS-Kürzel-Modell für Schüler:innen (z. B. "LMUE-47"
+//   oder Legacy "AMUE" + Klassen-ID "7a", ohne E-Mail-/Passwort-Login) sowie eine App-seitige Lehrkraft-PIN.
 // - Clients verbinden sich aktuell direkt über das Firebase Web SDK ohne Firebase Auth
 //   (`request.auth == null`). Deshalb erzwingen diese Rules statt `allow read, write: if true`
 //   eine strikte Schema- und Typvalidierung, Längen-/Größenlimits (DoS-Schutz),
@@ -58,17 +58,20 @@ rules_version = '2';
 //
 // 3. Collection: lernlog_progress/{progressId}
 //    Document ID: ${trackId}__${classId}__${studentCode}
-//    Fields (9 required, 4 optional, no extraneous fields):
+//    Fields (9 required, 5 optional, no extraneous fields):
 //      - id: string (required, immutable, must equal progressId)
 //      - trackId: string (required, immutable, 1..120 chars)
 //      - classId: string (required, immutable, 1..40 chars)
-//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9])
+//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9-])
 //      - studentName: string (required, 1..120 chars)
 //      - moduleStates: map (required, <= 150 entries)
 //      - choiceSelections: map (required, <= 100 entries)
-//      - submissions: list (required, <= 200 items)
+//      - submissions: list (required, <= 200 items; supports fileRef and/or
+//        submissionKind: 'file' | 'text' with textAnswer 0..5000)
 //      - teacherConfirmedModuleIds: list (optional, <= 150 module IDs)
 //      - unlockRequests: list (optional, <= 200 items)
+//      - helpRequest: map (optional; required: active bool, moduleId 1..120,
+//        moduleTitle 1..200, requestedAt > 0; optional: message 0..500)
 //      - teacherPrivateNotes: map (optional, <= 150 entries)
 //      - learningPlanGoal: map (optional; required: goalText 0..1000, updatedAt > 0;
 //        optional: targetDate 0..40, reflection 0..2000, coachingNote 0..2000)
@@ -87,7 +90,7 @@ rules_version = '2';
 //    Document ID: ${classId}__${studentCode}
 //    Fields (all required, no extraneous fields):
 //      - id: string (required, immutable, must equal studentId)
-//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9])
+//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9-])
 //      - studentName: string (required, 1..120 chars)
 //      - classId: string (required, immutable, 1..40 chars)
 //      - createdAt: number (required, immutable, > 0)
@@ -176,14 +179,14 @@ service cloud.firestore {
       return code is string &&
              code.size() >= 2 &&
              code.size() <= 20 &&
-             code.matches('^[A-Z0-9]{2,20}$');
+             code.matches('^[A-Z0-9-]{2,20}$');
     }
 
     function isValidProgressDocIdFormat(progressId) {
       return progressId is string &&
              progressId.size() >= 7 &&
              progressId.size() <= 184 &&
-             progressId.matches('^[a-zA-Z0-9_-]{1,120}__[^/]{1,40}__[A-Z0-9]{2,20}$');
+             progressId.matches('^[a-zA-Z0-9_-]{1,120}__[^/]{1,40}__[A-Z0-9-]{2,20}$');
     }
 
     function isValidReleaseDocIdFormat(releaseId) {
@@ -197,7 +200,7 @@ service cloud.firestore {
       return studentId is string &&
              studentId.size() >= 5 &&
              studentId.size() <= 62 &&
-             studentId.matches('^[^/]{1,40}__[A-Z0-9]{2,20}$');
+             studentId.matches('^[^/]{1,40}__[A-Z0-9-]{2,20}$');
     }
 
     // =========================================================================
@@ -371,7 +374,9 @@ service cloud.firestore {
                'targetType',
                'targetId',
                'targetLabel',
+               'submissionKind',
                'fileRef',
+               'textAnswer',
                'submittedAt',
                'seenByTeacher',
                'teacherFeedback',
@@ -383,7 +388,6 @@ service cloud.firestore {
                'targetType',
                'targetId',
                'targetLabel',
-               'fileRef',
                'submittedAt',
                'seenByTeacher'
              ]) &&
@@ -393,7 +397,16 @@ service cloud.firestore {
              sub.targetType in ['material', 'subtask', 'module'] &&
              validString(sub.targetId, 1, 120) &&
              validString(sub.targetLabel, 1, 300) &&
-             sub.fileRef is map &&
+             (!('submissionKind' in sub) ||
+               (sub.submissionKind is string && sub.submissionKind in ['file', 'text'])) &&
+             (!('fileRef' in sub) || sub.fileRef is map) &&
+             isValidOptionalString(sub, 'textAnswer', 0, 5000) &&
+             (
+               ('submissionKind' in sub &&
+                sub.submissionKind == 'text' &&
+                ('textAnswer' in sub)) ||
+               ('fileRef' in sub && sub.fileRef is map)
+             ) &&
              isValidPositiveNumber(sub.submittedAt) &&
              sub.seenByTeacher is bool &&
              isValidOptionalString(sub, 'teacherFeedback', 0, 2000) &&
@@ -449,6 +462,28 @@ service cloud.firestore {
              isValidPositiveNumber(goal.updatedAt);
     }
 
+    function isValidHelpRequest(req) {
+      return req is map &&
+             hasOnlyAllowedFields(req, [
+               'active',
+               'moduleId',
+               'moduleTitle',
+               'message',
+               'requestedAt'
+             ]) &&
+             hasRequiredFields(req, [
+               'active',
+               'moduleId',
+               'moduleTitle',
+               'requestedAt'
+             ]) &&
+             req.active is bool &&
+             validString(req.moduleId, 1, 120) &&
+             validString(req.moduleTitle, 1, 200) &&
+             isValidOptionalString(req, 'message', 0, 500) &&
+             isValidPositiveNumber(req.requestedAt);
+    }
+
     function isValidProgress(data, progressId) {
       let requiredProgressFields = [
         'id',
@@ -472,6 +507,7 @@ service cloud.firestore {
         'submissions',
         'teacherConfirmedModuleIds',
         'unlockRequests',
+        'helpRequest',
         'teacherPrivateNotes',
         'learningPlanGoal',
         'updatedAt'
@@ -503,6 +539,8 @@ service cloud.firestore {
                 data.unlockRequests.size() <= 200 &&
                 (data.unlockRequests.size() == 0 ||
                  isValidUnlockRequestPreview(data.unlockRequests[0])))) &&
+             (!('helpRequest' in data) ||
+               isValidHelpRequest(data.helpRequest)) &&
              (!('teacherPrivateNotes' in data) ||
                (data.teacherPrivateNotes is map &&
                 data.teacherPrivateNotes.size() <= 150)) &&

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BookCopy,
   CheckSquare,
+  Eye,
   FileText,
   Image as ImageIcon,
   Lightbulb,
@@ -11,6 +12,7 @@ import {
   Loader2,
   Paperclip,
   Plus,
+  Sparkles,
   Trash2,
   Upload,
   Video,
@@ -25,8 +27,10 @@ import {
   StoredFileRef,
   TipItem,
 } from '../../types/lernlog';
+import { differentiateModuleWithAi } from '../../services/geminiLernLogService';
 import { createId } from '../../utils/studentCode';
 import { HbsBadge, HbsButton, HbsModal } from '../ui/HbsUi';
+import { RichTextView } from '../ui/RichTextView';
 
 interface ModuleEditorModalProps {
   isOpen: boolean;
@@ -81,6 +85,24 @@ export const ModuleEditorModal: React.FC<ModuleEditorModalProps> = ({
   );
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [previewTextIdx, setPreviewTextIdx] = useState<number | null>(null);
+  const [aiLoadingLevel, setAiLoadingLevel] = useState<ModuleLevelTag | null>(null);
+
+  const handleAiDifferentiate = async (targetLevel: ModuleLevelTag) => {
+    setUploadError(null);
+    setAiLoadingLevel(targetLevel);
+    try {
+      const { module: adapted } = await differentiateModuleWithAi({
+        module: draft,
+        targetLevel,
+      });
+      setDraft(adapted);
+    } catch (err: any) {
+      setUploadError(err?.message || 'KI-Differenzierung fehlgeschlagen.');
+    } finally {
+      setAiLoadingLevel(null);
+    }
+  };
 
   const addMaterial = (type: MaterialType) => {
     const labelMap: Record<MaterialType, string> = {
@@ -334,7 +356,7 @@ export const ModuleEditorModal: React.FC<ModuleEditorModalProps> = ({
           </select>
         </div>
 
-        <div className="sm:col-span-12">
+        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-2.5 cursor-pointer min-h-[40px] px-3.5 py-2 rounded-xl bg-hbs-blue-soft/60 border border-hbs-blue/20">
             <input
               type="checkbox"
@@ -351,6 +373,30 @@ export const ModuleEditorModal: React.FC<ModuleEditorModalProps> = ({
               Abschluss durch Lehrkraft gegenprüfen (z. B. Heftkontrolle / mündlicher Check)
             </span>
           </label>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-extrabold uppercase text-hbs-slate-muted inline-flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5 text-hbs-blue" /> KI-Differenzierung:
+            </span>
+            {(['basis', 'standard', 'vertiefung'] as ModuleLevelTag[]).map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                disabled={aiLoadingLevel !== null}
+                onClick={() => handleAiDifferentiate(lvl)}
+                className="min-h-[36px] px-2.5 rounded-lg border border-hbs-blue/30 bg-white hover:bg-hbs-blue-soft text-xs font-bold text-hbs-blue-deep inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                {aiLoadingLevel === lvl && (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                )}
+                {lvl === 'basis'
+                  ? 'Basis'
+                  : lvl === 'standard'
+                  ? 'Standard'
+                  : 'Vertiefung'}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -443,13 +489,61 @@ export const ModuleEditorModal: React.FC<ModuleEditorModalProps> = ({
             </div>
 
             {mat.type === 'text' && (
-              <textarea
-                rows={3}
-                value={mat.textContent ?? ''}
-                onChange={(e) => updateMaterial(idx, { textContent: e.target.value })}
-                placeholder="Erklärender Text, Merksatz oder Aufgabenstellung …"
-                className="w-full p-3 rounded-xl border border-slate-200 bg-white text-sm"
-              />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { label: 'Fett', snippet: '**fetter Text**' },
+                        { label: 'Kursiv', snippet: '*kursiv*' },
+                        { label: 'Liste', snippet: '\n- Punkt 1\n- Punkt 2' },
+                        { label: 'Merksatz', snippet: '\n> Merksatz: ...' },
+                      ] as const
+                    ).map((fmt) => (
+                      <button
+                        key={fmt.label}
+                        type="button"
+                        onClick={() =>
+                          updateMaterial(idx, {
+                            textContent: `${mat.textContent || ''}${
+                              mat.textContent ? ' ' : ''
+                            }${fmt.snippet}`,
+                          })
+                        }
+                        className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-hbs-blue-soft text-[11px] font-bold text-hbs-slate"
+                      >
+                        + {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewTextIdx((cur) => (cur === idx ? null : idx))
+                    }
+                    className="min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold text-hbs-blue hover:bg-hbs-blue-soft inline-flex items-center gap-1"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {previewTextIdx === idx ? 'Bearbeiten' : 'Vorschau'}
+                  </button>
+                </div>
+
+                {previewTextIdx === idx ? (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-hbs-bg-paper">
+                    <RichTextView content={mat.textContent ?? ''} />
+                  </div>
+                ) : (
+                  <textarea
+                    rows={4}
+                    value={mat.textContent ?? ''}
+                    onChange={(e) =>
+                      updateMaterial(idx, { textContent: e.target.value })
+                    }
+                    placeholder="Erklärender Text, **fett**, - Aufzählungen oder > Merksatz …"
+                    className="w-full p-3 rounded-xl border border-slate-200 bg-white text-sm"
+                  />
+                )}
+              </div>
             )}
 
             {(mat.type === 'link' || mat.type === 'video' || mat.type === 'image') && (

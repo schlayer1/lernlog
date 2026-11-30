@@ -45,6 +45,11 @@ export interface LernLogBackendAdapter {
     trackId: string,
     classId?: string
   ): Promise<StudentTrackProgress[]>;
+  subscribeProgressForTrack(
+    trackId: string,
+    classId: string,
+    onChange: (list: StudentTrackProgress[]) => void
+  ): () => void;
   saveProgress(progress: StudentTrackProgress, immediate?: boolean): Promise<void>;
 
   // Manual solution releases (per track + class)

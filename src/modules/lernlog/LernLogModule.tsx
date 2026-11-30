@@ -32,9 +32,11 @@ import { LoginModal } from './components/auth/LoginModal';
 import { DemoRoleSwitcher } from './components/auth/DemoRoleSwitcher';
 import { TrackListView } from './components/authoring/TrackListView';
 import { TrackEditor } from './components/authoring/TrackEditor';
+import { AiAssistantModal } from './components/authoring/AiAssistantModal';
 import { StudentTrackList } from './components/student/StudentTrackList';
 import { StudentTrackView } from './components/student/StudentTrackView';
 import { TeacherOverviewDashboard } from './components/teacher/TeacherOverviewDashboard';
+import { ClassRosterModal } from './components/teacher/ClassRosterModal';
 
 const AUTH_SESSION_KEY = 'hbs_lernlog_session_user_v1';
 const EXTRA_JOINED_KEY = 'hbs_lernlog_joined_tracks_v1';
@@ -84,6 +86,8 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
   });
 
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [showAiAssistant, setShowAiAssistant] = useState(false);
+  const [showClassRoster, setShowClassRoster] = useState(false);
   const [teacherTab, setTeacherTab] = useState<'author' | 'overview'>('author');
   const [overviewInitialTrackId, setOverviewInitialTrackId] = useState<
     string | null
@@ -467,6 +471,12 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
     </HbsButton>
   );
 
+  const demoParamActive =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('demo') === '1';
+  const effectiveShowDemoSwitcher =
+    showDemoSwitcher && (!adapter.isCloud || demoParamActive);
+
   return (
     <div className="min-h-screen flex flex-col bg-hbs-bg">
       {!embeddedInPortal && (
@@ -477,7 +487,7 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
         />
       )}
 
-      {showDemoSwitcher && (
+      {effectiveShowDemoSwitcher && (
         <DemoRoleSwitcher
           currentUser={currentUser}
           demoStudents={DEMO_STUDENTS}
@@ -546,6 +556,8 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
                 setTemplates((prev) => prev.filter((t) => t.id !== id));
               }}
               onUploadFile={(file, scope) => adapter.uploadFile(file, scope)}
+              resolveFileUrl={(ref) => adapter.resolveFileUrl(ref)}
+              onOpenAiAssistant={() => setShowAiAssistant(true)}
             />
           ) : (
             <div className="space-y-6">
@@ -615,6 +627,8 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
                     setOverviewInitialTrackId(trackId);
                     setTeacherTab('overview');
                   }}
+                  onOpenAiAssistant={() => setShowAiAssistant(true)}
+                  onOpenClassRoster={() => setShowClassRoster(true)}
                 />
               ) : (
                 <TeacherOverviewDashboard
@@ -624,6 +638,9 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
                   loadProgressForTrack={(trackId, cls) =>
                     adapter.loadProgressForTrack(trackId, cls)
                   }
+                  subscribeProgressForTrack={(trackId, cls, onChange) =>
+                    adapter.subscribeProgressForTrack(trackId, cls, onChange)
+                  }
                   saveProgress={(prog, immediate) =>
                     adapter.saveProgress(prog, immediate)
                   }
@@ -632,6 +649,7 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
                   }
                   saveReleaseConfig={(cfg) => adapter.saveReleaseConfig(cfg)}
                   resolveFileUrl={(ref) => adapter.resolveFileUrl(ref)}
+                  onOpenClassRoster={() => setShowClassRoster(true)}
                 />
               )}
             </div>
@@ -691,6 +709,34 @@ export const LernLogModule: React.FC<LernLogModuleProps> = ({
         pendingJoinCode={pendingJoinCode}
         onLoginStudent={handleLoginStudent}
         onLoginTeacher={handleLoginTeacher}
+      />
+
+      <AiAssistantModal
+        isOpen={showAiAssistant}
+        onClose={() => setShowAiAssistant(false)}
+        createdBy={currentUser?.displayName || 'Lehrkraft'}
+        onTrackGenerated={(generatedTrack) => {
+          setEditingTrack(generatedTrack);
+          setTeacherTab('author');
+        }}
+      />
+
+      <ClassRosterModal
+        isOpen={showClassRoster}
+        onClose={() => setShowClassRoster(false)}
+        students={students}
+        onUpsertStudent={async (student) => {
+          await adapter.upsertStudent(student);
+          setStudents((prev) => {
+            const idx = prev.findIndex((s) => s.id === student.id);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = student;
+              return copy;
+            }
+            return [...prev, student];
+          });
+        }}
       />
     </div>
   );

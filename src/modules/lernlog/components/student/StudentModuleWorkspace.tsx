@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   ExternalLink,
   Eye,
   FileText,
+  HandHelping,
   Image as ImageIcon,
   Lightbulb,
   Link2,
@@ -14,6 +17,10 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
+  Pause,
+  PenLine,
+  Play,
+  RotateCcw,
   StickyNote,
   Target,
   Trash2,
@@ -23,6 +30,7 @@ import {
 import {
   DifficultyRatingValue,
   GoalCheckValue,
+  HelpRequest,
   LearningModule,
   MaterialItem,
   ModuleStudentState,
@@ -38,6 +46,7 @@ import {
 import { HbsBadge, HbsButton, HbsModal } from '../ui/HbsUi';
 import { LevelBadge } from '../ui/LevelBadge';
 import { FilePreviewModal } from '../ui/FilePreviewModal';
+import { RichTextView } from '../ui/RichTextView';
 
 const DIFFICULTY_LABELS: Record<DifficultyRatingValue, string> = {
   1: '1 · sehr leicht',
@@ -64,6 +73,12 @@ function getYoutubeEmbedUrl(rawUrl: string): string | null {
   }
 }
 
+function formatTimer(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 interface StudentModuleWorkspaceProps {
   module: LearningModule;
   moduleState?: ModuleStudentState;
@@ -71,9 +86,12 @@ interface StudentModuleWorkspaceProps {
   submissions: StudentSubmission[];
   releaseConfig?: TrackReleaseConfig;
   unlockRequests?: UnlockRequest[];
+  helpRequest?: HelpRequest;
   studentCode: string;
   enableDifficultyReflection: boolean;
   isDecisionSource: boolean;
+  nextModuleTitle?: string;
+  onGoToNextModule?: () => void;
   onToggleSubtask: (subtaskId: string) => void;
   onToggleAllDone: () => void;
   onRateDifficulty: (targetKey: string, value: DifficultyRatingValue) => void;
@@ -84,11 +102,21 @@ interface StudentModuleWorkspaceProps {
     targetId: string;
     targetLabel: string;
   }) => Promise<void>;
+  onToggleHelpRequest: (params: {
+    active: boolean;
+    message?: string;
+  }) => Promise<void>;
   onUploadSubmission: (params: {
     targetType: 'material' | 'subtask' | 'module';
     targetId: string;
     targetLabel: string;
     file: File;
+  }) => Promise<void>;
+  onSubmitTextAnswer: (params: {
+    targetType: 'material' | 'subtask' | 'module';
+    targetId: string;
+    targetLabel: string;
+    textAnswer: string;
   }) => Promise<void>;
   onDeleteSubmission: (submissionId: string) => Promise<void>;
   resolveFileUrl: (ref: StoredFileRef) => Promise<string | null>;
@@ -101,16 +129,21 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
   submissions,
   releaseConfig,
   unlockRequests = [],
+  helpRequest,
   studentCode,
   enableDifficultyReflection,
   isDecisionSource,
+  nextModuleTitle,
+  onGoToNextModule,
   onToggleSubtask,
   onToggleAllDone,
   onRateDifficulty,
   onSetGoalCheck,
   onUpdatePersonalNote,
   onRequestUnlock,
+  onToggleHelpRequest,
   onUploadSubmission,
+  onSubmitTextAnswer,
   onDeleteSubmission,
   resolveFileUrl,
 }) => {
@@ -130,13 +163,53 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
   const [noteDraft, setNoteDraft] = useState(moduleState?.personalNote || '');
   const [inlineImageUrls, setInlineImageUrls] = useState<Record<string, string>>({});
 
+  // Direkt-Textantwort State pro Material/Teilaufgabe
+  const [openTextBoxKey, setOpenTextBoxKey] = useState<string | null>(null);
+  const [textAnswerDrafts, setTextAnswerDrafts] = useState<Record<string, string>>(
+    {}
+  );
+
+  // Stilles Hilfe-Signal
+  const isHelpActiveForModule = Boolean(
+    helpRequest?.active && helpRequest.moduleId === module.id
+  );
+  const [showHelpInput, setShowHelpInput] = useState(false);
+  const [helpMessageDraft, setHelpMessageDraft] = useState(
+    helpRequest?.moduleId === module.id ? helpRequest.message || '' : ''
+  );
+
+  // Eingebauter Fokus-Timer
+  const initialSeconds = (module.estimatedMinutes || 15) * 60;
+  const [timerSeconds, setTimerSeconds] = useState(initialSeconds);
+  const [timerRunning, setTimerRunning] = useState(false);
+
   useEffect(() => {
     setNoteDraft(moduleState?.personalNote || '');
     setShowNotes(Boolean(moduleState?.personalNote));
     setUploadNotice(null);
+    setOpenTextBoxKey(null);
+    setShowHelpInput(false);
   }, [module.id, moduleState?.personalNote]);
 
-  // Inline image URL resolution for image materials stored in R2/IndexedDB
+  useEffect(() => {
+    setTimerRunning(false);
+    setTimerSeconds((module.estimatedMinutes || 15) * 60);
+  }, [module.id, module.estimatedMinutes]);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(() => {
+      setTimerSeconds((prev) => {
+        if (prev <= 1) {
+          setTimerRunning(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [timerRunning]);
+
   useEffect(() => {
     let active = true;
     const imageMats = module.materials.filter(
@@ -178,6 +251,26 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
     }
   };
 
+  const handleTextSubmit = async (
+    targetType: 'material' | 'subtask' | 'module',
+    targetId: string,
+    targetLabel: string
+  ) => {
+    const key = `${targetType}_${targetId}`;
+    const text = (textAnswerDrafts[key] || '').trim();
+    if (!text) return;
+    setUploadingKey(key);
+    setUploadNotice(null);
+    try {
+      await onSubmitTextAnswer({ targetType, targetId, targetLabel, textAnswer: text });
+      setTextAnswerDrafts((prev) => ({ ...prev, [key]: '' }));
+      setOpenTextBoxKey(null);
+      setUploadNotice('Textantwort erfolgreich abgegeben.');
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
   const renderStatusPill = () => {
     if (statusInfo.status === 'completed') {
       return <HbsBadge label="Erledigt · 100 %" variant="teal" />;
@@ -206,6 +299,79 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
     }
   };
 
+  const renderSubmissionList = (subs: StudentSubmission[]) => {
+    if (subs.length === 0) return null;
+    return (
+      <div className="space-y-2">
+        {subs.map((sub) => {
+          const isText = sub.submissionKind === 'text';
+          return (
+            <div
+              key={sub.id}
+              className="p-3 rounded-xl bg-hbs-teal-light/40 border border-hbs-teal/25 space-y-1.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-hbs-slate-dark min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-hbs-teal shrink-0" />
+                  <span className="truncate">
+                    {isText
+                      ? 'Textantwort eingereicht'
+                      : `Abgegeben: ${sub.fileRef?.name || 'Datei'}`}
+                  </span>
+                  {sub.seenByTeacher && (
+                    <HbsBadge label="Von Lehrkraft gesehen" variant="teal" />
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {!isText && sub.fileRef && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewState({
+                          title: `Abgabe: ${sub.fileRef?.name || 'Datei'}`,
+                          fileRef: sub.fileRef,
+                        })
+                      }
+                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-bold text-hbs-blue hover:bg-white"
+                    >
+                      Ansehen
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSubmission(sub.id)}
+                    aria-label="Abgabe entfernen"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-600 hover:bg-white"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {isText && sub.textAnswer && (
+                <div className="p-2.5 rounded-lg bg-white border border-hbs-teal/20 text-xs sm:text-sm text-hbs-slate-dark whitespace-pre-wrap">
+                  {sub.textAnswer}
+                </div>
+              )}
+
+              {sub.teacherFeedback && (
+                <div className="text-xs sm:text-sm text-hbs-slate-dark bg-white/90 p-2.5 rounded-lg border border-hbs-teal/20 flex items-start gap-2">
+                  <MessageSquare className="w-4 h-4 text-hbs-teal shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-extrabold text-hbs-teal-deep">
+                      Rückmeldung:{' '}
+                    </span>
+                    {sub.teacherFeedback}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div className="bg-hbs-bg-paper rounded-2xl border border-hbs-slate-border shadow-hbs-card p-4 sm:p-6 space-y-6">
       {/* Header */}
@@ -222,21 +388,115 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
             )}
           </div>
 
-          {enableDifficultyReflection && statusInfo.difficultyIndex !== null && (
-            <span className="text-xs font-bold text-hbs-slate bg-white px-3 py-1 rounded-full border border-slate-200">
-              Schwierigkeitsindex: {statusInfo.difficultyIndex.toFixed(1).replace('.', ',')} / 5
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Eingebauter Fokus-Timer */}
+            <div className="inline-flex items-center gap-1.5 bg-white border border-hbs-slate-border rounded-full px-2.5 py-1">
+              <Clock
+                className={`w-3.5 h-3.5 ${
+                  timerSeconds === 0
+                    ? 'text-hbs-teal'
+                    : timerRunning
+                    ? 'text-hbs-amber animate-pulse'
+                    : 'text-hbs-blue'
+                }`}
+              />
+              <span className="font-mono text-xs font-black text-hbs-slate-dark">
+                {timerSeconds === 0 ? 'Zeit um!' : formatTimer(timerSeconds)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTimerRunning((v) => !v)}
+                aria-label={timerRunning ? 'Timer pausieren' : 'Fokus-Timer starten'}
+                title={timerRunning ? 'Pause' : 'Fokus-Timer starten'}
+                className="w-7 h-7 rounded-full hover:bg-hbs-blue-soft flex items-center justify-center text-hbs-blue"
+              >
+                {timerRunning ? (
+                  <Pause className="w-3.5 h-3.5" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimerRunning(false);
+                  setTimerSeconds(initialSeconds);
+                }}
+                aria-label="Timer zurücksetzen"
+                title="Timer zurücksetzen"
+                className="w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            </div>
+
+            {enableDifficultyReflection && statusInfo.difficultyIndex !== null && (
+              <span className="text-xs font-bold text-hbs-slate bg-white px-3 py-1.5 rounded-full border border-slate-200">
+                Index: {statusInfo.difficultyIndex.toFixed(1).replace('.', ',')} / 5
+              </span>
+            )}
+          </div>
         </div>
 
-        <h3 className="text-xl sm:text-2xl font-black text-hbs-slate-dark">
-          {module.title}
-        </h3>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 flex-1 min-w-[220px]">
+            <h3 className="text-xl sm:text-2xl font-black text-hbs-slate-dark">
+              {module.title}
+            </h3>
+            {module.description && (
+              <p className="text-sm sm:text-base text-hbs-slate leading-relaxed">
+                {module.description}
+              </p>
+            )}
+          </div>
 
-        {module.description && (
-          <p className="text-sm sm:text-base text-hbs-slate leading-relaxed">
-            {module.description}
-          </p>
+          {/* Stilles „Ich brauche Hilfe“-Signal */}
+          <div className="shrink-0">
+            {isHelpActiveForModule ? (
+              <button
+                type="button"
+                onClick={() => onToggleHelpRequest({ active: false })}
+                className="min-h-[44px] px-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-700 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 hover:bg-rose-100 transition-colors"
+              >
+                <HandHelping className="w-4 h-4" />
+                <span>Hilfe angefordert ✓ (zurücknehmen)</span>
+              </button>
+            ) : (
+              <HbsButton
+                variant="secondary"
+                onClick={() => setShowHelpInput((v) => !v)}
+                className="border-rose-200 text-rose-700 hover:bg-rose-50"
+              >
+                <HandHelping className="w-4 h-4" />
+                <span>Ich brauche Hilfe</span>
+              </HbsButton>
+            )}
+          </div>
+        </div>
+
+        {showHelpInput && !isHelpActiveForModule && (
+          <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={helpMessageDraft}
+              onChange={(e) => setHelpMessageDraft(e.target.value)}
+              placeholder="Optional: Wobei hängst du kurz? (z. B. Aufgabe 2 nicht verstanden)"
+              maxLength={300}
+              className="flex-1 min-h-[44px] px-3 rounded-xl border border-rose-200 bg-white text-sm"
+            />
+            <HbsButton
+              variant="danger"
+              onClick={async () => {
+                await onToggleHelpRequest({
+                  active: true,
+                  message: helpMessageDraft.trim() || undefined,
+                });
+                setShowHelpInput(false);
+              }}
+            >
+              Stilles Signal senden
+            </HbsButton>
+          </div>
         )}
 
         {module.subtasks.length > 0 && (
@@ -271,63 +531,66 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
         )}
       </div>
 
-        {module.requireTeacherConfirmation && (
-          <div
-            className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
-              statusInfo.teacherConfirmed
-                ? 'bg-hbs-teal-light/50 border-hbs-teal/35 text-hbs-teal-deep'
-                : statusInfo.awaitingTeacherConfirmation
-                ? 'bg-hbs-amber-light border-hbs-amber/40 text-hbs-amber-dark'
-                : 'bg-white border-hbs-slate-border text-hbs-slate'
-            }`}
-          >
-            <div className="text-xs sm:text-sm font-bold flex items-center gap-2">
-              {statusInfo.teacherConfirmed ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Von deiner Lehrkraft geprüft & bestätigt ✓</span>
-                </>
-              ) : statusInfo.awaitingTeacherConfirmation ? (
-                <>
-                  <Clock className="w-4 h-4 shrink-0" />
-                  <span>Bereit zur Prüfung – wartet auf Gegenprüfung durch deine Lehrkraft</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-4 h-4 shrink-0 text-hbs-blue" />
-                  <span>Dieser Baustein wird am Ende kurz von deiner Lehrkraft gegengeprüft.</span>
-                </>
-              )}
-            </div>
-
-            {!statusInfo.teacherConfirmed && (
-              (() => {
-                const requested = unlockRequests.some(
-                  (r) =>
-                    !r.resolved &&
-                    r.targetType === 'module' &&
-                    r.moduleId === module.id
-                );
-                return requested ? (
-                  <HbsBadge label="Bestätigung angefragt ✓" variant="amber" />
-                ) : (
-                  <HbsButton
-                    variant="secondary"
-                    onClick={() =>
-                      onRequestUnlock({
-                        targetType: 'module',
-                        targetId: module.id,
-                        targetLabel: `Gegenprüfung: ${module.title}`,
-                      })
-                    }
-                  >
-                    Prüfung / Bestätigung anfragen
-                  </HbsButton>
-                );
-              })()
+      {module.requireTeacherConfirmation && (
+        <div
+          className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+            statusInfo.teacherConfirmed
+              ? 'bg-hbs-teal-light/50 border-hbs-teal/35 text-hbs-teal-deep'
+              : statusInfo.awaitingTeacherConfirmation
+              ? 'bg-hbs-amber-light border-hbs-amber/40 text-hbs-amber-dark'
+              : 'bg-white border-hbs-slate-border text-hbs-slate'
+          }`}
+        >
+          <div className="text-xs sm:text-sm font-bold flex items-center gap-2">
+            {statusInfo.teacherConfirmed ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Von deiner Lehrkraft geprüft &amp; bestätigt ✓</span>
+              </>
+            ) : statusInfo.awaitingTeacherConfirmation ? (
+              <>
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>
+                  Bereit zur Prüfung – wartet auf Gegenprüfung durch deine Lehrkraft
+                </span>
+              </>
+            ) : (
+              <>
+                <Check className="w-4 h-4 shrink-0 text-hbs-blue" />
+                <span>
+                  Dieser Baustein wird am Ende kurz von deiner Lehrkraft gegengeprüft.
+                </span>
+              </>
             )}
           </div>
-        )}
+
+          {!statusInfo.teacherConfirmed &&
+            (() => {
+              const requested = unlockRequests.some(
+                (r) =>
+                  !r.resolved &&
+                  r.targetType === 'module' &&
+                  r.moduleId === module.id
+              );
+              return requested ? (
+                <HbsBadge label="Bestätigung angefragt ✓" variant="amber" />
+              ) : (
+                <HbsButton
+                  variant="secondary"
+                  onClick={() =>
+                    onRequestUnlock({
+                      targetType: 'module',
+                      targetId: module.id,
+                      targetLabel: `Gegenprüfung: ${module.title}`,
+                    })
+                  }
+                >
+                  Prüfung / Bestätigung anfragen
+                </HbsButton>
+              );
+            })()}
+        </div>
+      )}
 
       {isDecisionSource && statusInfo.missingRequiredRating && (
         <div className="p-3.5 rounded-xl bg-hbs-amber-light border border-hbs-amber/40 flex items-start gap-2.5">
@@ -349,12 +612,15 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
       {module.materials.length > 0 && (
         <div className="space-y-4">
           <h4 className="text-xs font-extrabold uppercase tracking-wider text-hbs-slate-muted">
-            Materialien & Arbeitsaufträge
+            Materialien &amp; Arbeitsaufträge
           </h4>
 
           {module.materials.map((mat) => {
             const matSubs = submissions.filter(
-              (s) => s.moduleId === module.id && s.targetType === 'material' && s.targetId === mat.id
+              (s) =>
+                s.moduleId === module.id &&
+                s.targetType === 'material' &&
+                s.targetId === mat.id
             );
             const solState = isMaterialSolutionVisible({
               material: mat,
@@ -367,6 +633,7 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
             const ytEmbed =
               mat.type === 'video' && mat.url ? getYoutubeEmbedUrl(mat.url) : null;
             const imgSrc = mat.url || inlineImageUrls[mat.id];
+            const matKey = `material_${mat.id}`;
 
             return (
               <div
@@ -375,12 +642,18 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    {mat.type === 'text' && <FileText className="w-4 h-4 text-hbs-blue" />}
+                    {mat.type === 'text' && (
+                      <FileText className="w-4 h-4 text-hbs-blue" />
+                    )}
                     {(mat.type === 'pdf' || mat.type === 'file') && (
                       <Paperclip className="w-4 h-4 text-hbs-blue" />
                     )}
-                    {mat.type === 'link' && <Link2 className="w-4 h-4 text-hbs-blue" />}
-                    {mat.type === 'video' && <Video className="w-4 h-4 text-hbs-blue" />}
+                    {mat.type === 'link' && (
+                      <Link2 className="w-4 h-4 text-hbs-blue" />
+                    )}
+                    {mat.type === 'video' && (
+                      <Video className="w-4 h-4 text-hbs-blue" />
+                    )}
                     {mat.type === 'image' && (
                       <ImageIcon className="w-4 h-4 text-hbs-blue" />
                     )}
@@ -391,8 +664,8 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
                 </div>
 
                 {mat.type === 'text' && mat.textContent && (
-                  <div className="text-sm sm:text-base text-hbs-slate whitespace-pre-wrap leading-relaxed bg-hbs-bg-paper/60 p-3.5 rounded-xl border border-slate-100">
-                    {mat.textContent}
+                  <div className="bg-hbs-bg-paper/60 p-3.5 rounded-xl border border-slate-100">
+                    <RichTextView content={mat.textContent} />
                   </div>
                 )}
 
@@ -457,30 +730,61 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
                   </HbsButton>
                 )}
 
-                {/* Aktionen je Material: Abgabe + Musterlösung */}
+                {/* Aktionen je Material: Datei, Foto, Direkt-Textantwort + Musterlösung */}
                 {(mat.allowSubmission || mat.solution?.enabled) && (
                   <div className="pt-3 border-t border-slate-100 space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
                       {mat.allowSubmission && (
-                        <label className="min-h-[44px] px-4 rounded-xl bg-hbs-blue hover:bg-hbs-blue-deep text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors">
-                          {uploadingKey === `material_${mat.id}` ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Upload className="w-4 h-4" />
-                          )}
-                          <span>Meine Lösung hochladen</span>
-                          <input
-                            type="file"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) {
-                                handleFileUpload('material', mat.id, mat.title, f);
-                              }
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
+                        <>
+                          <label className="min-h-[44px] px-3.5 rounded-xl bg-hbs-blue hover:bg-hbs-blue-deep text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors">
+                            {uploadingKey === matKey ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Upload className="w-4 h-4" />
+                            )}
+                            <span>Datei hochladen</span>
+                            <input
+                              type="file"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) {
+                                  handleFileUpload('material', mat.id, mat.title, f);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+
+                          <label className="min-h-[44px] px-3.5 rounded-xl border border-hbs-blue/35 bg-hbs-blue-soft hover:bg-hbs-blue-light text-hbs-blue-deep text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors">
+                            <Camera className="w-4 h-4" />
+                            <span>Heft / Foto</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) {
+                                  handleFileUpload('material', mat.id, mat.title, f);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+
+                          <HbsButton
+                            variant="secondary"
+                            onClick={() =>
+                              setOpenTextBoxKey((cur) =>
+                                cur === matKey ? null : matKey
+                              )
+                            }
+                          >
+                            <PenLine className="w-4 h-4" /> Textantwort
+                          </HbsButton>
+                        </>
                       )}
 
                       {mat.solution?.enabled && (
@@ -496,7 +800,9 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
                             <div className="flex flex-wrap items-center gap-2">
                               <div className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 border border-slate-200 text-hbs-slate-muted text-xs font-bold inline-flex items-center gap-1.5">
                                 <Lock className="w-4 h-4" />
-                                <span>Musterlösung: {visibilityHint(solState.reasonKey)}</span>
+                                <span>
+                                  Musterlösung: {visibilityHint(solState.reasonKey)}
+                                </span>
                               </div>
                               {solState.reasonKey === 'needs_teacher_release' &&
                                 (() => {
@@ -532,59 +838,41 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
                       )}
                     </div>
 
-                    {matSubs.length > 0 && (
-                      <div className="space-y-2">
-                        {matSubs.map((sub) => (
-                          <div
-                            key={sub.id}
-                            className="p-3 rounded-xl bg-hbs-teal-light/40 border border-hbs-teal/25 space-y-1.5"
+                    {openTextBoxKey === matKey && (
+                      <div className="p-3 rounded-xl bg-hbs-bg border border-hbs-blue/25 space-y-2">
+                        <textarea
+                          rows={3}
+                          value={textAnswerDrafts[matKey] || ''}
+                          onChange={(e) =>
+                            setTextAnswerDrafts((prev) => ({
+                              ...prev,
+                              [matKey]: e.target.value,
+                            }))
+                          }
+                          placeholder="Schreibe deine Lösung oder Begründung direkt hier hinein …"
+                          className="w-full p-2.5 rounded-xl border border-hbs-slate-border bg-white text-sm"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <HbsButton
+                            variant="secondary"
+                            onClick={() => setOpenTextBoxKey(null)}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-hbs-slate-dark">
-                                <CheckCircle2 className="w-4 h-4 text-hbs-teal shrink-0" />
-                                <span>Abgegeben: {sub.fileRef.name}</span>
-                                {sub.seenByTeacher && (
-                                  <HbsBadge label="Von Lehrkraft gesehen" variant="teal" />
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewState({
-                                      title: `Abgabe: ${sub.fileRef.name}`,
-                                      fileRef: sub.fileRef,
-                                    })
-                                  }
-                                  className="min-h-[36px] px-2.5 rounded-lg text-xs font-bold text-hbs-blue hover:bg-white"
-                                >
-                                  Ansehen
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteSubmission(sub.id)}
-                                  aria-label="Abgabe entfernen"
-                                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-rose-600 hover:bg-white"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                            {sub.teacherFeedback && (
-                              <div className="text-xs sm:text-sm text-hbs-slate-dark bg-white/90 p-2.5 rounded-lg border border-hbs-teal/20 flex items-start gap-2">
-                                <MessageSquare className="w-4 h-4 text-hbs-teal shrink-0 mt-0.5" />
-                                <div>
-                                  <span className="font-extrabold text-hbs-teal-deep">
-                                    Rückmeldung:{' '}
-                                  </span>
-                                  {sub.teacherFeedback}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                            Abbrechen
+                          </HbsButton>
+                          <HbsButton
+                            variant="teal"
+                            disabled={!(textAnswerDrafts[matKey] || '').trim()}
+                            onClick={() =>
+                              handleTextSubmit('material', mat.id, mat.title)
+                            }
+                          >
+                            Antwort abgeben
+                          </HbsButton>
+                        </div>
                       </div>
                     )}
+
+                    {renderSubmissionList(matSubs)}
                   </div>
                 )}
               </div>
@@ -617,6 +905,7 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
               s.targetType === 'subtask' &&
               s.targetId === st.id
           );
+          const stKey = `subtask_${st.id}`;
 
           return (
             <div
@@ -654,45 +943,88 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
                 </button>
 
                 {st.allowSubmission && (
-                  <label className="min-h-[40px] px-3 rounded-xl border border-hbs-blue/30 bg-hbs-blue-soft/60 text-hbs-blue-deep text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                    {uploadingKey === `subtask_${st.id}` ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Upload className="w-3.5 h-3.5" />
-                    )}
-                    <span>Lösung hochladen</span>
-                    <input
-                      type="file"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleFileUpload('subtask', st.id, st.title, f);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="min-h-[40px] px-3 rounded-xl border border-hbs-blue/30 bg-hbs-blue-soft/60 text-hbs-blue-deep text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                      {uploadingKey === stKey ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>Datei</span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleFileUpload('subtask', st.id, st.title, f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+
+                    <label className="min-h-[40px] px-3 rounded-xl border border-hbs-blue/30 bg-white text-hbs-blue-deep text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Foto</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleFileUpload('subtask', st.id, st.title, f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenTextBoxKey((cur) => (cur === stKey ? null : stKey))
+                      }
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-hbs-slate text-xs font-bold inline-flex items-center gap-1.5 hover:bg-slate-50"
+                    >
+                      <PenLine className="w-3.5 h-3.5" /> Text
+                    </button>
+                  </div>
                 )}
               </div>
 
-              {stSubs.length > 0 && (
-                <div className="pl-9 space-y-1.5">
-                  {stSubs.map((sub) => (
-                    <div
-                      key={sub.id}
-                      className="text-xs p-2 rounded-lg bg-white border border-hbs-teal/25 flex flex-wrap items-center justify-between gap-2"
+              {openTextBoxKey === stKey && (
+                <div className="pl-0 sm:pl-9 p-3 rounded-xl bg-hbs-bg border border-hbs-blue/25 space-y-2">
+                  <textarea
+                    rows={2}
+                    value={textAnswerDrafts[stKey] || ''}
+                    onChange={(e) =>
+                      setTextAnswerDrafts((prev) => ({
+                        ...prev,
+                        [stKey]: e.target.value,
+                      }))
+                    }
+                    placeholder="Antwort zu dieser Teilaufgabe …"
+                    className="w-full p-2.5 rounded-xl border border-hbs-slate-border bg-white text-sm"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <HbsButton
+                      variant="secondary"
+                      onClick={() => setOpenTextBoxKey(null)}
                     >
-                      <span className="font-bold text-hbs-teal-deep">
-                        Abgabe: {sub.fileRef.name}
-                        {sub.seenByTeacher ? ' · Gesehen' : ''}
-                      </span>
-                      {sub.teacherFeedback && (
-                        <span className="text-hbs-slate">
-                          Feedback: {sub.teacherFeedback}
-                        </span>
-                      )}
-                    </div>
-                  ))}
+                      Abbrechen
+                    </HbsButton>
+                    <HbsButton
+                      variant="teal"
+                      disabled={!(textAnswerDrafts[stKey] || '').trim()}
+                      onClick={() => handleTextSubmit('subtask', st.id, st.title)}
+                    >
+                      Abgeben
+                    </HbsButton>
+                  </div>
                 </div>
+              )}
+
+              {stSubs.length > 0 && (
+                <div className="pl-0 sm:pl-9">{renderSubmissionList(stSubs)}</div>
               )}
 
               {enableDifficultyReflection && (
@@ -723,7 +1055,6 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
           );
         })}
 
-        {/* Gesamtbewertung bei Baustein ohne Teilaufgaben */}
         {module.subtasks.length === 0 &&
           enableDifficultyReflection &&
           module.allowModuleDifficultyRating !== false && (
@@ -755,28 +1086,41 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
           )}
       </div>
 
-      {/* Aktionsleiste: Alles erledigt + Tipp */}
-      <div className="flex flex-wrap items-center gap-3 pt-2">
-        <HbsButton
-          variant={moduleState?.markedAllDone ? 'secondary' : 'teal'}
-          size="lg"
-          onClick={onToggleAllDone}
-        >
-          <CheckCircle2 className="w-5 h-5" />
-          {moduleState?.markedAllDone
-            ? '„Alles erledigt“ wieder aufheben'
-            : 'Alles erledigt (100 %)'}
-        </HbsButton>
-
-        {module.tip && (
+      {/* Aktionsleiste: Alles erledigt + Tipp + Nächster Baustein */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="flex flex-wrap items-center gap-3">
           <HbsButton
-            variant="action"
+            variant={moduleState?.markedAllDone ? 'secondary' : 'teal'}
             size="lg"
-            onClick={() => setShowTipModal(true)}
+            onClick={onToggleAllDone}
           >
-            <Lightbulb className="w-5 h-5" /> Tipp anzeigen
+            <CheckCircle2 className="w-5 h-5" />
+            {moduleState?.markedAllDone
+              ? '„Alles erledigt“ wieder aufheben'
+              : 'Alles erledigt (100 %)'}
           </HbsButton>
-        )}
+
+          {module.tip && (
+            <HbsButton
+              variant="action"
+              size="lg"
+              onClick={() => setShowTipModal(true)}
+            >
+              <Lightbulb className="w-5 h-5" /> Tipp anzeigen
+            </HbsButton>
+          )}
+        </div>
+
+        {nextModuleTitle &&
+          onGoToNextModule &&
+          statusInfo.status === 'completed' && (
+            <HbsButton variant="primary" size="lg" onClick={onGoToNextModule}>
+              <span className="truncate max-w-[220px]">
+                Weiter: {nextModuleTitle}
+              </span>
+              <ArrowRight className="w-5 h-5 shrink-0" />
+            </HbsButton>
+          )}
       </div>
 
       {/* Lernziel-Check */}
@@ -857,8 +1201,8 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
           }
         >
           {module.tip.contentType === 'text' && (
-            <div className="p-4 rounded-xl bg-hbs-amber-light/50 border border-hbs-amber/30 whitespace-pre-wrap text-sm sm:text-base text-hbs-slate-dark leading-relaxed">
-              {module.tip.textContent}
+            <div className="p-4 rounded-xl bg-hbs-amber-light/50 border border-hbs-amber/30">
+              <RichTextView content={module.tip.textContent || ''} />
             </div>
           )}
           {(module.tip.contentType === 'link' ||
@@ -907,8 +1251,8 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
           }
         >
           {solutionModalMat.solution.contentType === 'text' && (
-            <div className="p-4 rounded-xl bg-hbs-teal-light/40 border border-hbs-teal/30 whitespace-pre-wrap text-sm sm:text-base text-hbs-slate-dark leading-relaxed">
-              {solutionModalMat.solution.textContent}
+            <div className="p-4 rounded-xl bg-hbs-teal-light/40 border border-hbs-teal/30">
+              <RichTextView content={solutionModalMat.solution.textContent || ''} />
             </div>
           )}
           {solutionModalMat.solution.contentType === 'link' &&
@@ -938,7 +1282,6 @@ export const StudentModuleWorkspace: React.FC<StudentModuleWorkspaceProps> = ({
         </HbsModal>
       )}
 
-      {/* Dateivorschau */}
       <FilePreviewModal
         isOpen={Boolean(previewState)}
         onClose={() => setPreviewState(null)}

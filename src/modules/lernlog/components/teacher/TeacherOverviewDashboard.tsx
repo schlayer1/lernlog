@@ -1,18 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Eye,
   FileCheck,
+  Filter,
   GitBranch,
   GitFork,
+  HandHelping,
   Key,
   Lock,
   Printer,
+  Radio,
+  RefreshCw,
   Search,
   Unlock,
+  Users,
 } from 'lucide-react';
 import {
   LearningTrack,
@@ -32,8 +38,8 @@ import { SCHOOL_CLASSES } from '../auth/LoginModal';
 import { HbsBadge, HbsButton, HbsCard } from '../ui/HbsUi';
 import { LevelBadge } from '../ui/LevelBadge';
 import { SolutionReleaseModal } from './SolutionReleaseModal';
-import { SubmissionReviewModal } from './SubmissionReviewModal';
 import { StudentReportModal } from './StudentReportModal';
+import { CompanionTab, StudentCompanionDrawer } from './StudentCompanionDrawer';
 
 interface TeacherOverviewDashboardProps {
   tracks: LearningTrack[];
@@ -43,6 +49,11 @@ interface TeacherOverviewDashboardProps {
     trackId: string,
     classId?: string
   ) => Promise<StudentTrackProgress[]>;
+  subscribeProgressForTrack: (
+    trackId: string,
+    classId: string,
+    onChange: (list: StudentTrackProgress[]) => void
+  ) => () => void;
   saveProgress: (progress: StudentTrackProgress, immediate?: boolean) => Promise<void>;
   loadReleaseConfig: (
     trackId: string,
@@ -50,6 +61,7 @@ interface TeacherOverviewDashboardProps {
   ) => Promise<TrackReleaseConfig | null>;
   saveReleaseConfig: (config: TrackReleaseConfig) => Promise<void>;
   resolveFileUrl: (ref: StoredFileRef) => Promise<string | null>;
+  onOpenClassRoster: () => void;
 }
 
 export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> = ({
@@ -57,10 +69,12 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
   students,
   initialTrackId,
   loadProgressForTrack,
+  subscribeProgressForTrack,
   saveProgress,
   loadReleaseConfig,
   saveReleaseConfig,
   resolveFileUrl,
+  onOpenClassRoster,
 }) => {
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     initialTrackId || tracks[0]?.id || ''
@@ -71,7 +85,6 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
     [tracks, selectedTrackId]
   );
 
-  // Verfügbare Klassen für diese Lernstrecke bestimmen
   const availableClasses = useMemo(() => {
     if (!selectedTrack) return ['7a'];
     const matching = SCHOOL_CLASSES.filter((cls) =>
@@ -84,15 +97,20 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
     availableClasses[0] || '7a'
   );
   const [searchTerm, setSearchTerm] = useState('');
-  const [onlyUnseenSubmissions, setOnlyUnseenSubmissions] = useState(false);
+  const [onlyAttentionNeeded, setOnlyAttentionNeeded] = useState(false);
+  const [liveMode, setLiveMode] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number>(Date.now());
+  const [refreshing, setRefreshing] = useState(false);
+
   const [progressList, setProgressList] = useState<StudentTrackProgress[]>([]);
   const [releaseConfig, setReleaseConfig] = useState<TrackReleaseConfig | null>(
     null
   );
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [reviewTarget, setReviewTarget] = useState<{
+  const [companionTarget, setCompanionTarget] = useState<{
     progress: StudentTrackProgress;
     moduleId?: string | null;
+    tab: CompanionTab;
   } | null>(null);
   const [reportProgress, setReportProgress] =
     useState<StudentTrackProgress | null>(null);
@@ -110,14 +128,14 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
     }
   }, [availableClasses, selectedClassId]);
 
-  useEffect(() => {
+  const fetchClassData = useCallback(async () => {
     if (!selectedTrack) return;
-    let active = true;
-    Promise.all([
-      loadProgressForTrack(selectedTrack.id, selectedClassId),
-      loadReleaseConfig(selectedTrack.id, selectedClassId),
-    ]).then(([prog, rel]) => {
-      if (!active) return;
+    setRefreshing(true);
+    try {
+      const [prog, rel] = await Promise.all([
+        loadProgressForTrack(selectedTrack.id, selectedClassId),
+        loadReleaseConfig(selectedTrack.id, selectedClassId),
+      ]);
       setProgressList(prog);
       setReleaseConfig(
         rel || {
@@ -128,14 +146,31 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
           updatedAt: Date.now(),
         }
       );
-    });
-    return () => {
-      active = false;
-    };
+      setLastSyncedAt(Date.now());
+    } finally {
+      setRefreshing(false);
+    }
   }, [selectedTrack, selectedClassId, loadProgressForTrack, loadReleaseConfig]);
 
-  // Kombiniert registrierte Schüler der Klasse + vorhandene Progress-Einträge (strikt isoliert auf selectedClassId)
-  const classRows = useMemo(() => {
+  useEffect(() => {
+    fetchClassData();
+  }, [fetchClassData]);
+
+  useEffect(() => {
+    if (!selectedTrack || !liveMode) return;
+    const unsub = subscribeProgressForTrack(
+      selectedTrack.id,
+      selectedClassId,
+      (list) => {
+        setProgressList(list);
+        setLastSyncedAt(Date.now());
+      }
+    );
+    return () => unsub();
+  }, [selectedTrack, selectedClassId, liveMode, subscribeProgressForTrack]);
+
+  // Strikte Isolation auf selectedClassId + Aufbereitung des Aufmerksamkeits-Status
+  const allClassRows = useMemo(() => {
     const map = new Map<
       string,
       { studentCode: string; studentName: string; progress: StudentTrackProgress }
@@ -171,41 +206,96 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
       });
     }
 
-    const q = searchTerm.trim().toLowerCase();
     return Array.from(map.values())
-      .filter((row) => {
-        if (onlyUnseenSubmissions) {
-          const hasUnseen = row.progress.submissions.some((s) => !s.seenByTeacher);
-          if (!hasUnseen) return false;
-        }
-        if (!q) return true;
-        return (
-          row.studentName.toLowerCase().includes(q) ||
-          row.studentCode.toLowerCase().includes(q)
+      .map((row) => {
+        const ev = selectedTrack
+          ? evaluateTrackForStudent(selectedTrack, row.progress)
+          : null;
+        const hasHelp = Boolean(row.progress.helpRequest?.active);
+        const hasOpenUnlock = (row.progress.unlockRequests || []).some(
+          (r) => !r.resolved
         );
+        const hasUnseenSub = row.progress.submissions.some(
+          (s) => !s.seenByTeacher
+        );
+        const hasAwaitingConfirm = Boolean(
+          ev?.relevantModules.some((m) => m.statusInfo.awaitingTeacherConfirmation)
+        );
+        const hasHighDifficulty = Boolean(
+          ev?.relevantModules.some(
+            (m) =>
+              m.statusInfo.difficultyIndex !== null &&
+              m.statusInfo.difficultyIndex >= 4.0
+          )
+        );
+        const needsAttention =
+          hasHelp ||
+          hasOpenUnlock ||
+          hasUnseenSub ||
+          hasAwaitingConfirm ||
+          hasHighDifficulty;
+
+        return { ...row, ev, needsAttention };
       })
       .sort((a, b) => a.studentName.localeCompare(b.studentName, 'de'));
-  }, [students, progressList, selectedClassId, selectedTrack, searchTerm, onlyUnseenSubmissions]);
+  }, [students, progressList, selectedClassId, selectedTrack]);
+
+  const classRows = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return allClassRows.filter((row) => {
+      if (onlyAttentionNeeded && !row.needsAttention) return false;
+      if (!q) return true;
+      return (
+        row.studentName.toLowerCase().includes(q) ||
+        row.studentCode.toLowerCase().includes(q)
+      );
+    });
+  }, [allClassRows, searchTerm, onlyAttentionNeeded]);
+
+  const attentionCount = useMemo(
+    () => allClassRows.filter((r) => r.needsAttention).length,
+    [allClassRows]
+  );
 
   const classStats = useMemo(() => {
-    if (!selectedTrack || classRows.length === 0) {
+    if (!selectedTrack || allClassRows.length === 0) {
       return { avgPercent: 0, totalSubmissions: 0, unseenSubmissions: 0 };
     }
     let sumPercent = 0;
     let totalSubs = 0;
     let unseenSubs = 0;
-    for (const row of classRows) {
-      const ev = evaluateTrackForStudent(selectedTrack, row.progress);
-      sumPercent += ev.overallPercent;
+    for (const row of allClassRows) {
+      sumPercent += row.ev?.overallPercent || 0;
       totalSubs += row.progress.submissions.length;
       unseenSubs += row.progress.submissions.filter((s) => !s.seenByTeacher).length;
     }
     return {
-      avgPercent: Math.round(sumPercent / classRows.length),
+      avgPercent: Math.round(sumPercent / allClassRows.length),
       totalSubmissions: totalSubs,
       unseenSubmissions: unseenSubs,
     };
-  }, [selectedTrack, classRows]);
+  }, [selectedTrack, allClassRows]);
+
+  const activeHelpRequests = useMemo(
+    () =>
+      allClassRows
+        .filter((r) => r.progress.helpRequest?.active)
+        .map((r) => ({ progress: r.progress, help: r.progress.helpRequest! }))
+        .sort((a, b) => b.help.requestedAt - a.help.requestedAt),
+    [allClassRows]
+  );
+
+  const openUnlockRequests = useMemo(() => {
+    const list: { progress: StudentTrackProgress; request: UnlockRequest }[] = [];
+    for (const row of allClassRows) {
+      for (const req of row.progress.unlockRequests || []) {
+        if (!req.resolved) {
+          list.push({ progress: row.progress, request: req });
+        }
+      }
+    }
+    return list.sort((a, b) => b.request.requestedAt - a.request.requestedAt);
+  }, [allClassRows]);
 
   const handleSaveFullProgress = async (updated: StudentTrackProgress) => {
     await saveProgress(updated, true);
@@ -218,7 +308,7 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
       }
       return [...prev, updated];
     });
-    setReviewTarget((cur) =>
+    setCompanionTarget((cur) =>
       cur && cur.progress.id === updated.id ? { ...cur, progress: updated } : cur
     );
   };
@@ -258,18 +348,6 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
       updatedAt: Date.now(),
     });
   };
-
-  const openUnlockRequests = useMemo(() => {
-    const list: { progress: StudentTrackProgress; request: UnlockRequest }[] = [];
-    for (const row of classRows) {
-      for (const req of row.progress.unlockRequests || []) {
-        if (!req.resolved) {
-          list.push({ progress: row.progress, request: req });
-        }
-      }
-    }
-    return list.sort((a, b) => b.request.requestedAt - a.request.requestedAt);
-  }, [classRows]);
 
   const handleResolveUnlockRequest = async (
     progress: StudentTrackProgress,
@@ -318,6 +396,82 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
     });
   };
 
+  const handleExportCsv = () => {
+    if (!selectedTrack) return;
+    const headers = [
+      'Name',
+      'Klasse',
+      'Kürzel',
+      'Gesamt (%)',
+      ...selectedTrack.nodes.map((n, i) =>
+        `#${i + 1} ${n.kind === 'module' ? n.module.title : n.title}`
+      ),
+      'Abgaben',
+    ];
+    const escapeCsv = (val: string | number) =>
+      `"${String(val).replace(/"/g, '""')}"`;
+
+    const rows = allClassRows.map((row) => {
+      const ev = row.ev;
+      const nodeCols =
+        ev?.nodes.map((evNode) => {
+          if (evNode.node.kind === 'module') {
+            const m = evNode.modules[0];
+            if (m.unlockState === 'locked') return 'Gesperrt';
+            if (m.statusInfo.awaitingTeacherConfirmation) return 'Wartet auf Check';
+            if (m.statusInfo.status === 'completed') return 'Erledigt (100%)';
+            if (m.statusInfo.status === 'in_progress') {
+              return `In Bearbeitung (${m.statusInfo.percent}%)`;
+            }
+            return 'Offen';
+          }
+          if (evNode.node.kind === 'choice_group') {
+            const chosen = evNode.modules.find((m) => m.isChosenOption);
+            return chosen
+              ? `${chosen.module.title} (${chosen.statusInfo.percent}%)`
+              : 'Keine Wahl';
+          }
+          const active = evNode.modules.find(
+            (m) => m.unlockState !== 'excluded_alternative'
+          );
+          return active
+            ? `${active.module.title} (${active.statusInfo.percent}%)`
+            : 'Wartet auf Index';
+        }) || [];
+
+      return [
+        row.studentName,
+        selectedClassId,
+        row.studentCode,
+        `${ev?.overallPercent ?? 0}%`,
+        ...nodeCols,
+        row.progress.submissions.length,
+      ]
+        .map(escapeCsv)
+        .join(';');
+    });
+
+    const csv = `\uFEFF${headers.map(escapeCsv).join(';')}\n${rows.join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lernlog_${selectedTrack.title.replace(/\s+/g, '_')}_${selectedClassId}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintMatrix = () => {
+    document.body.classList.add('printing-lernlog-matrix');
+    const cleanup = () => {
+      document.body.classList.remove('printing-lernlog-matrix');
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    setTimeout(cleanup, 1000);
+  };
+
   if (!selectedTrack) {
     return (
       <HbsCard className="p-8 text-center">
@@ -333,19 +487,30 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl sm:text-2xl font-black text-hbs-slate-dark">
-            3 · Lernstände begleiten & Abgaben prüfen
+            3 · Lernstände begleiten &amp; Live-Unterricht
           </h2>
           <p className="text-xs sm:text-sm text-hbs-slate-muted">
-            Getrennte Klassenansicht mit Status, Wahloptionen, adaptiven Wegen, Abgaben & Feedback.
+            Getrennte Klassenansicht mit Hilfe-Signalen, Anfragen, Abgaben &amp; Coaching.
           </p>
         </div>
 
-        <HbsButton variant="teal" onClick={() => setShowReleaseModal(true)}>
-          <Unlock className="w-4 h-4" /> Musterlösungen freigeben
-        </HbsButton>
+        <div className="flex flex-wrap items-center gap-2">
+          <HbsButton variant="secondary" onClick={onOpenClassRoster}>
+            <Users className="w-4 h-4" /> Klassen &amp; Kürzel
+          </HbsButton>
+          <HbsButton variant="secondary" onClick={handleExportCsv}>
+            <Download className="w-4 h-4" /> CSV
+          </HbsButton>
+          <HbsButton variant="secondary" onClick={handlePrintMatrix}>
+            <Printer className="w-4 h-4" /> Übersicht drucken
+          </HbsButton>
+          <HbsButton variant="teal" onClick={() => setShowReleaseModal(true)}>
+            <Unlock className="w-4 h-4" /> Musterlösungen freigeben
+          </HbsButton>
+        </div>
       </div>
 
-      {/* Filterleiste */}
+      {/* Filter- & Live-Steuerleiste */}
       <HbsCard className="p-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-5">
@@ -400,15 +565,62 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
         </div>
 
         <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-hbs-slate cursor-pointer min-h-[36px]">
-            <input
-              type="checkbox"
-              checked={onlyUnseenSubmissions}
-              onChange={(e) => setOnlyUnseenSubmissions(e.target.checked)}
-              className="w-4 h-4 rounded accent-hbs-amber"
-            />
-            Nur Schüler:innen mit ungesehenen Abgaben anzeigen
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnlyAttentionNeeded((v) => !v)}
+              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 border transition-all ${
+                onlyAttentionNeeded
+                  ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                  : 'bg-white text-hbs-slate border-hbs-slate-border hover:bg-rose-50 hover:text-rose-700'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span>Wer braucht mich gerade?</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[11px] font-black ${
+                  onlyAttentionNeeded
+                    ? 'bg-white/20 text-white'
+                    : attentionCount > 0
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {attentionCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setLiveMode((v) => !v)}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
+                liveMode
+                  ? 'bg-hbs-teal-light text-hbs-teal-deep border-hbs-teal/35'
+                  : 'bg-white text-hbs-slate-muted border-slate-200'
+              }`}
+            >
+              <Radio className={`w-3.5 h-3.5 ${liveMode ? 'animate-pulse' : ''}`} />
+              <span>Live-Modus: {liveMode ? 'AN' : 'AUS'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={fetchClassData}
+              title="Manuell aktualisieren"
+              className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-hbs-slate hover:bg-slate-50 inline-flex items-center gap-1.5"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">
+                {new Date(lastSyncedAt).toLocaleTimeString('de-DE', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
+              </span>
+            </button>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <HbsBadge
@@ -423,7 +635,49 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
         </div>
       </HbsCard>
 
-      {/* #1 Offene Freigabe- & Prüf-Anfragen */}
+      {/* Aktive Hilfe-Signale */}
+      {activeHelpRequests.length > 0 && (
+        <HbsCard className="p-4 border-rose-300 bg-rose-50/70 space-y-3">
+          <div className="text-sm font-black text-rose-800 inline-flex items-center gap-2">
+            <HandHelping className="w-4 h-4" />
+            Stille Hilfe-Signale in Klasse {selectedClassId} ({activeHelpRequests.length})
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {activeHelpRequests.map(({ progress, help }) => (
+              <div
+                key={progress.id}
+                className="p-3 rounded-xl bg-white border border-rose-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-hbs-slate-dark">
+                    {progress.studentName} ({progress.studentCode}) ·{' '}
+                    <span className="text-rose-700">{help.moduleTitle}</span>
+                  </div>
+                  {help.message && (
+                    <div className="text-xs text-hbs-slate-muted truncate">
+                      „{help.message}“
+                    </div>
+                  )}
+                </div>
+                <HbsButton
+                  variant="danger"
+                  onClick={() =>
+                    handleSaveFullProgress({
+                      ...progress,
+                      helpRequest: undefined,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                >
+                  Hilfe erledigt ✓
+                </HbsButton>
+              </div>
+            ))}
+          </div>
+        </HbsCard>
+      )}
+
+      {/* Offene Freigabe- & Prüf-Anfragen */}
       {openUnlockRequests.length > 0 && (
         <HbsCard className="p-4 border-hbs-amber/50 bg-hbs-amber-light/40 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -465,12 +719,12 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
       )}
 
       {/* Matrix-Tabelle */}
-      <HbsCard className="p-0 overflow-hidden">
+      <HbsCard id="lernlog-printable-matrix" className="p-0 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[760px]">
             <thead>
               <tr className="bg-hbs-blue-soft/60 border-b border-hbs-slate-border">
-                <th className="p-3.5 text-xs font-black uppercase tracking-wider text-hbs-slate-dark sticky left-0 bg-hbs-blue-soft/95 z-10 min-w-[200px]">
+                <th className="p-3.5 text-xs font-black uppercase tracking-wider text-hbs-slate-dark sticky left-0 bg-hbs-blue-soft/95 z-10 min-w-[210px]">
                   Schüler:in · Klasse {selectedClassId}
                 </th>
                 <th className="p-3.5 text-xs font-black uppercase tracking-wider text-hbs-slate-dark w-28">
@@ -483,7 +737,7 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                     node.kind === 'module'
                   ) {
                     classAvg = computeClassDifficultyAverage(
-                      classRows.map((r) => r.progress),
+                      allClassRows.map((r) => r.progress),
                       node.module
                     );
                   }
@@ -513,8 +767,8 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                     </th>
                   );
                 })}
-                <th className="p-3.5 text-xs font-black uppercase tracking-wider text-hbs-slate-dark text-right">
-                  Abgaben
+                <th className="p-3.5 text-xs font-black uppercase tracking-wider text-hbs-slate-dark text-right print:hidden">
+                  Begleitung &amp; Bericht
                 </th>
               </tr>
             </thead>
@@ -530,7 +784,8 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                 </tr>
               ) : (
                 classRows.map((row) => {
-                  const ev = evaluateTrackForStudent(selectedTrack, row.progress);
+                  const ev =
+                    row.ev || evaluateTrackForStudent(selectedTrack, row.progress);
                   const unseenCount = row.progress.submissions.filter(
                     (s) => !s.seenByTeacher
                   ).length;
@@ -538,9 +793,22 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                   return (
                     <tr key={row.studentCode} className="hover:bg-slate-50/70">
                       <td className="p-3.5 sticky left-0 bg-white z-10 border-r border-slate-100">
-                        <div className="font-extrabold text-sm text-hbs-slate-dark">
-                          {row.studentName}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCompanionTarget({
+                              progress: row.progress,
+                              moduleId: null,
+                              tab: 'overview',
+                            })
+                          }
+                          className="text-left font-extrabold text-sm text-hbs-slate-dark hover:text-hbs-blue flex items-center gap-1.5"
+                        >
+                          <span>{row.studentName}</span>
+                          {row.progress.helpRequest?.active && (
+                            <HandHelping className="w-4 h-4 text-rose-600 shrink-0" />
+                          )}
+                        </button>
                         <div className="flex items-center gap-1.5 mt-1">
                           <div className="inline-flex items-center gap-1 bg-hbs-amber-light border border-hbs-amber/30 text-hbs-amber-dark px-2 py-0.5 rounded-md font-mono text-[11px] font-bold">
                             <Key className="w-3 h-3" />
@@ -553,7 +821,7 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                               setCopiedCode(row.studentCode);
                               setTimeout(() => setCopiedCode(null), 2000);
                             }}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-hbs-slate-muted hover:text-hbs-blue px-1.5 py-0.5 rounded"
+                            className="print:hidden inline-flex items-center gap-1 text-[11px] font-semibold text-hbs-slate-muted hover:text-hbs-blue px-1.5 py-0.5 rounded"
                           >
                             {copiedCode === row.studentCode ? (
                               <>
@@ -611,7 +879,7 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                                           mEntry.module.id
                                         )
                                       }
-                                      className="block text-[11px] font-extrabold text-hbs-teal-deep hover:underline"
+                                      className="print:hidden block text-[11px] font-extrabold text-hbs-teal-deep hover:underline"
                                     >
                                       ✓ Jetzt bestätigen
                                     </button>
@@ -640,12 +908,13 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setReviewTarget({
+                                      setCompanionTarget({
                                         progress: row.progress,
                                         moduleId: mEntry.module.id,
+                                        tab: 'submissions',
                                       })
                                     }
-                                    className="text-[11px] font-bold text-hbs-blue hover:underline inline-flex items-center gap-1"
+                                    className="print:hidden text-[11px] font-bold text-hbs-blue hover:underline inline-flex items-center gap-1"
                                   >
                                     <FileCheck className="w-3.5 h-3.5" />
                                     {subs.length} Abgabe(n)
@@ -726,14 +995,15 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
                         );
                       })}
 
-                      <td className="p-3.5 text-right">
+                      <td className="p-3.5 text-right print:hidden">
                         <div className="inline-flex items-center gap-1.5 justify-end">
                           <HbsButton
                             variant={unseenCount > 0 ? 'action' : 'secondary'}
                             onClick={() =>
-                              setReviewTarget({
+                              setCompanionTarget({
                                 progress: row.progress,
                                 moduleId: null,
+                                tab: 'submissions',
                               })
                             }
                           >
@@ -770,17 +1040,23 @@ export const TeacherOverviewDashboard: React.FC<TeacherOverviewDashboardProps> =
         </div>
       </HbsCard>
 
-      {reviewTarget && (
-        <SubmissionReviewModal
+      {companionTarget && (
+        <StudentCompanionDrawer
           isOpen
-          onClose={() => setReviewTarget(null)}
+          onClose={() => setCompanionTarget(null)}
           track={selectedTrack}
-          progress={reviewTarget.progress}
-          filterModuleId={reviewTarget.moduleId}
+          progress={companionTarget.progress}
+          initialTab={companionTarget.tab}
+          filterModuleId={companionTarget.moduleId}
           onUpdateSubmission={(subId, patch) =>
-            handleUpdateSubmission(reviewTarget.progress, subId, patch)
+            handleUpdateSubmission(companionTarget.progress, subId, patch)
           }
           onSaveProgress={handleSaveFullProgress}
+          onOpenReport={() => {
+            const p = companionTarget.progress;
+            setCompanionTarget(null);
+            setReportProgress(p);
+          }}
           resolveFileUrl={resolveFileUrl}
         />
       )}

@@ -153,6 +153,28 @@ export class LocalLernLogAdapter implements LernLogBackendAdapter {
     );
   }
 
+  subscribeProgressForTrack(
+    trackId: string,
+    classId: string,
+    onChange: (list: StudentTrackProgress[]) => void
+  ): () => void {
+    const emit = () => {
+      const list = readJson<StudentTrackProgress[]>(STORAGE_KEYS.progress, []);
+      onChange(
+        list.filter((p) => p.trackId === trackId && p.classId === classId)
+      );
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.progress) emit();
+    };
+    window.addEventListener('storage', onStorage);
+    const timer = setInterval(emit, 3000);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      clearInterval(timer);
+    };
+  }
+
   async saveProgress(progress: StudentTrackProgress): Promise<void> {
     const list = readJson<StudentTrackProgress[]>(STORAGE_KEYS.progress, []);
     const idx = list.findIndex((p) => p.id === progress.id);

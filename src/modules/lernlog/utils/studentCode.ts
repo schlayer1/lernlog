@@ -30,7 +30,54 @@ export function generateStudentCode(fullName: string): string {
 }
 
 export function normalizeStudentCode(code: string): string {
-  return (code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return (code || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+}
+
+/**
+ * Erzeugt ein geschütztes HBS-Kürzel mit 2-stelliger Zufallszahl (z. B. LMUE-47),
+ * um Namenskollisionen und einfaches Erraten durch Mitschüler zu verhindern.
+ */
+export function generateProtectedStudentCode(
+  fullName: string,
+  existingCodes: string[] = []
+): string {
+  const base = generateStudentCode(fullName);
+  if (!base) return '';
+  const taken = new Set(existingCodes.map((c) => normalizeStudentCode(c)));
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const num = Math.floor(10 + Math.random() * 90);
+    const candidate = `${base}-${num}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${base}-${Date.now().toString().slice(-3)}`;
+}
+
+/**
+ * Parst eine kopierte Klassenliste (eine Zeile pro Schüler:in; unterstützt "Nachname, Vorname").
+ */
+export function parseBulkStudentNames(rawText: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const rawLine of (rawText || '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    let formatted = trimmed;
+    if (trimmed.includes(',')) {
+      const [last, first] = trimmed.split(',').map((s) => s.trim());
+      if (first && last) {
+        formatted = `${first} ${last}`;
+      }
+    }
+    const clean = formatted.replace(/\s+/g, ' ').trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      names.push(clean);
+    }
+  }
+  return names;
 }
 
 /**
