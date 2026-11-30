@@ -1,0 +1,636 @@
+rules_version = '2';
+
+// =============================================================================
+// Cloud Firestore Security Rules — LernLOG an der Heimbürge (Projekt: hbs-lernlog)
+// =============================================================================
+//
+// DE: Sicherheitsmodell (Niedrigschwellige Schul-Authentifizierung / school-student-auth):
+// - LernLOG nutzt das verbindliche HBS-Kürzel-Modell für Schüler:innen (z. B. "LMUE" +
+//   Klassen-ID "7a", ohne E-Mail-/Passwort-Login) sowie eine App-seitige Lehrkraft-PIN.
+// - Clients verbinden sich aktuell direkt über das Firebase Web SDK ohne Firebase Auth
+//   (`request.auth == null`). Deshalb erzwingen diese Rules statt `allow read, write: if true`
+//   eine strikte Schema- und Typvalidierung, Längen-/Größenlimits (DoS-Schutz),
+//   Enum-Prüfungen, gültige Dokument-ID-Formate, unveränderliche Metadaten (Immutable Fields)
+//   sowie explizite Collection-Grenzen mit einem abschließenden Default-Deny.
+//
+// EN: Upgrade path to Firebase Auth / App Check:
+// - Once Firebase Anonymous Auth (with App Check) or Custom Auth Tokens (`role` claim)
+//   are enabled, tighten `isSchoolAppClient()` from `true` to `isAuthenticated()`,
+//   and restrict teacher-only mutations (`lernlog_tracks`, `lernlog_templates`,
+//   `lernlog_releases`, `lernlog_students`) via `isTeacherClaim()` in one central place.
+// =============================================================================
+//
+// Assumed Data Model (Projekt: hbs-lernlog)
+// -----------------------------------------------------------------------------
+//
+// 1. Collection: lernlog_tracks/{trackId}
+//    Document ID: [a-zA-Z0-9_-]{1,120} (no "__" separator)
+//    Fields (all required, no extraneous fields):
+//      - id: string (required, immutable, must equal trackId)
+//      - joinCode: string (required, 3..12 chars, [A-Za-z0-9_-])
+//      - title: string (required, 1..200 chars)
+//      - subject: string (required, 1..100 chars)
+//      - description: string (required, 0..5000 chars)
+//      - status: string (required, enum: 'draft' | 'published')
+//      - mode: string (required, enum: 'stationsarbeit' | 'lerntheke')
+//      - assignedTargets: list (required, <= 100 items)
+//      - enableDifficultyReflection: bool (required)
+//      - enableAdaptiveBranching: bool (required)
+//      - nodes: list (required, <= 100 items)
+//      - createdBy: string (required, immutable, 1..120 chars)
+//      - createdAt: number (required, immutable, > 0)
+//      - updatedAt: number (required, > 0)
+//
+// 2. Collection: lernlog_templates/{templateId}
+//    Document ID: [a-zA-Z0-9_-]{1,120}
+//    Fields:
+//      - id: string (required, immutable, must equal templateId)
+//      - kind: string (required, immutable, enum: 'track' | 'module')
+//      - title: string (required, 1..200 chars)
+//      - subject: string (optional, 0..100 chars)
+//      - description: string (optional, 0..5000 chars)
+//      - trackData: map (required if kind == 'track', forbidden if kind == 'module')
+//      - moduleData: map (required if kind == 'module', forbidden if kind == 'track';
+//        supports optional levelTag: 'basis' | 'standard' | 'vertiefung' and
+//        optional requireTeacherConfirmation: bool)
+//      - createdBy: string (required, immutable, 1..120 chars)
+//      - createdAt: number (required, immutable, > 0)
+//
+// 3. Collection: lernlog_progress/{progressId}
+//    Document ID: ${trackId}__${classId}__${studentCode}
+//    Fields (9 required, 4 optional, no extraneous fields):
+//      - id: string (required, immutable, must equal progressId)
+//      - trackId: string (required, immutable, 1..120 chars)
+//      - classId: string (required, immutable, 1..40 chars)
+//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9])
+//      - studentName: string (required, 1..120 chars)
+//      - moduleStates: map (required, <= 150 entries)
+//      - choiceSelections: map (required, <= 100 entries)
+//      - submissions: list (required, <= 200 items)
+//      - teacherConfirmedModuleIds: list (optional, <= 150 module IDs)
+//      - unlockRequests: list (optional, <= 200 items)
+//      - teacherPrivateNotes: map (optional, <= 150 entries)
+//      - learningPlanGoal: map (optional; required: goalText 0..1000, updatedAt > 0;
+//        optional: targetDate 0..40, reflection 0..2000, coachingNote 0..2000)
+//      - updatedAt: number (required, > 0)
+//
+// 4. Collection: lernlog_releases/{releaseId}
+//    Document ID: ${trackId}__${classId}
+//    Fields (all required, no extraneous fields):
+//      - id: string (required, immutable, must equal releaseId)
+//      - trackId: string (required, immutable, 1..120 chars)
+//      - classId: string (required, immutable, 1..40 chars)
+//      - materialSolutions: map (required, <= 200 entries)
+//      - updatedAt: number (required, > 0)
+//
+// 5. Collection: lernlog_students/{studentId}
+//    Document ID: ${classId}__${studentCode}
+//    Fields (all required, no extraneous fields):
+//      - id: string (required, immutable, must equal studentId)
+//      - studentCode: string (required, immutable, 2..20 chars, [A-Z0-9])
+//      - studentName: string (required, 1..120 chars)
+//      - classId: string (required, immutable, 1..40 chars)
+//      - createdAt: number (required, immutable, > 0)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions — Access Boundaries & Auth Upgrade Hooks
+    // =========================================================================
+
+    // Standard Firebase Auth check (ready for Anonymous/Custom Auth rollout)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Optional future RBAC hook for teacher custom claims:
+    // function isTeacherClaim() {
+    //   return isAuthenticated() && request.auth.token.role == 'teacher';
+    // }
+
+    // Central access gate for the dedicated hbs-lernlog project.
+    // Currently allows unauthenticated school-student-auth Web SDK clients
+    // (`request.auth == null`) while all writes remain strictly schema-validated.
+    // To require Firebase Auth later, change `return true;` to `return isAuthenticated();`.
+    function isSchoolAppClient() {
+      return true;
+    }
+
+    // =========================================================================
+    // Helper Functions — Generic Validation & Immutability
+    // =========================================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || validString(data[field], minLen, maxLen);
+    }
+
+    function isValidPositiveNumber(val) {
+      return val is number && val > 0;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // =========================================================================
+    // Helper Functions — Domain Identifiers & Composite Document IDs
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 120 &&
+             id.matches('^[a-zA-Z0-9_-]{1,120}$');
+    }
+
+    // IDs used inside "__"-delimited composite document IDs must not contain "__"
+    function isValidCompositePartId(id) {
+      return isValidId(id) && !id.matches('.*__.*');
+    }
+
+    function isValidClassId(classId) {
+      return classId is string &&
+             classId.size() >= 1 &&
+             classId.size() <= 40 &&
+             !classId.matches('.*__.*') &&
+             classId.matches('^[^/]+$') &&
+             classId.matches('^.*\\S.*$');
+    }
+
+    function isValidStudentCode(code) {
+      return code is string &&
+             code.size() >= 2 &&
+             code.size() <= 20 &&
+             code.matches('^[A-Z0-9]{2,20}$');
+    }
+
+    function isValidProgressDocIdFormat(progressId) {
+      return progressId is string &&
+             progressId.size() >= 7 &&
+             progressId.size() <= 184 &&
+             progressId.matches('^[a-zA-Z0-9_-]{1,120}__[^/]{1,40}__[A-Z0-9]{2,20}$');
+    }
+
+    function isValidReleaseDocIdFormat(releaseId) {
+      return releaseId is string &&
+             releaseId.size() >= 4 &&
+             releaseId.size() <= 162 &&
+             releaseId.matches('^[a-zA-Z0-9_-]{1,120}__[^/]{1,40}$');
+    }
+
+    function isValidStudentDocIdFormat(studentId) {
+      return studentId is string &&
+             studentId.size() >= 5 &&
+             studentId.size() <= 62 &&
+             studentId.matches('^[^/]{1,40}__[A-Z0-9]{2,20}$');
+    }
+
+    // =========================================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // =========================================================================
+
+    function isValidAssignmentTarget(target) {
+      return target is map &&
+             hasOnlyAllowedFields(target, ['type', 'value']) &&
+             hasRequiredFields(target, ['type', 'value']) &&
+             target.type is string &&
+             target.type in ['class', 'grade'] &&
+             validString(target.value, 1, 60);
+    }
+
+    function isValidTrackNodePreview(node) {
+      return node is map &&
+             hasRequiredFields(node, ['id', 'kind']) &&
+             isValidId(node.id) &&
+             node.kind is string &&
+             node.kind in ['module', 'choice_group', 'adaptive_branch'];
+    }
+
+    function isValidTrack(data, trackId) {
+      let trackFields = [
+        'id',
+        'joinCode',
+        'title',
+        'subject',
+        'description',
+        'status',
+        'mode',
+        'assignedTargets',
+        'enableDifficultyReflection',
+        'enableAdaptiveBranching',
+        'nodes',
+        'createdBy',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, trackFields) &&
+             hasRequiredFields(data, trackFields) &&
+             isValidCompositePartId(trackId) &&
+             data.id is string &&
+             data.id == trackId &&
+             validString(data.joinCode, 3, 12) &&
+             data.joinCode.matches('^[A-Za-z0-9_-]{3,12}$') &&
+             validString(data.title, 1, 200) &&
+             validString(data.subject, 1, 100) &&
+             validString(data.description, 0, 5000) &&
+             data.status is string &&
+             data.status in ['draft', 'published'] &&
+             data.mode is string &&
+             data.mode in ['stationsarbeit', 'lerntheke'] &&
+             data.assignedTargets is list &&
+             data.assignedTargets.size() <= 100 &&
+             (data.assignedTargets.size() == 0 || isValidAssignmentTarget(data.assignedTargets[0])) &&
+             data.enableDifficultyReflection is bool &&
+             data.enableAdaptiveBranching is bool &&
+             data.nodes is list &&
+             data.nodes.size() <= 100 &&
+             (data.nodes.size() == 0 || isValidTrackNodePreview(data.nodes[0])) &&
+             validString(data.createdBy, 1, 120) &&
+             isValidPositiveNumber(data.createdAt) &&
+             isValidPositiveNumber(data.updatedAt);
+    }
+
+    function isValidTrackTemplateData(trackData) {
+      return trackData is map &&
+             hasOnlyAllowedFields(trackData, [
+               'title',
+               'subject',
+               'description',
+               'mode',
+               'enableDifficultyReflection',
+               'enableAdaptiveBranching',
+               'nodes',
+               'createdBy'
+             ]) &&
+             hasRequiredFields(trackData, ['title', 'mode', 'nodes']) &&
+             validString(trackData.title, 1, 200) &&
+             isValidOptionalString(trackData, 'subject', 0, 100) &&
+             isValidOptionalString(trackData, 'description', 0, 5000) &&
+             trackData.mode is string &&
+             trackData.mode in ['stationsarbeit', 'lerntheke'] &&
+             (!('enableDifficultyReflection' in trackData) || trackData.enableDifficultyReflection is bool) &&
+             (!('enableAdaptiveBranching' in trackData) || trackData.enableAdaptiveBranching is bool) &&
+             trackData.nodes is list &&
+             trackData.nodes.size() <= 100 &&
+             (trackData.nodes.size() == 0 || isValidTrackNodePreview(trackData.nodes[0])) &&
+             isValidOptionalString(trackData, 'createdBy', 1, 120);
+    }
+
+    function isValidModuleTemplateData(moduleData) {
+      return moduleData is map &&
+             hasOnlyAllowedFields(moduleData, [
+               'id',
+               'title',
+               'description',
+               'learningGoal',
+               'estimatedMinutes',
+               'levelTag',
+               'requireTeacherConfirmation',
+               'materials',
+               'subtasks',
+               'tip',
+               'allowModuleDifficultyRating'
+             ]) &&
+             hasRequiredFields(moduleData, ['id', 'title', 'materials', 'subtasks']) &&
+             isValidId(moduleData.id) &&
+             validString(moduleData.title, 1, 200) &&
+             isValidOptionalString(moduleData, 'description', 0, 5000) &&
+             isValidOptionalString(moduleData, 'learningGoal', 0, 1000) &&
+             (!('estimatedMinutes' in moduleData) ||
+               (moduleData.estimatedMinutes is number &&
+                moduleData.estimatedMinutes >= 0 &&
+                moduleData.estimatedMinutes <= 1000)) &&
+             (!('levelTag' in moduleData) ||
+               (moduleData.levelTag is string &&
+                moduleData.levelTag in ['basis', 'standard', 'vertiefung'])) &&
+             (!('requireTeacherConfirmation' in moduleData) ||
+               moduleData.requireTeacherConfirmation is bool) &&
+             moduleData.materials is list &&
+             moduleData.materials.size() <= 50 &&
+             moduleData.subtasks is list &&
+             moduleData.subtasks.size() <= 50 &&
+             (!('tip' in moduleData) || moduleData.tip is map) &&
+             (!('allowModuleDifficultyRating' in moduleData) || moduleData.allowModuleDifficultyRating is bool);
+    }
+
+    function isValidTemplate(data, templateId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'kind',
+               'title',
+               'subject',
+               'description',
+               'trackData',
+               'moduleData',
+               'createdBy',
+               'createdAt'
+             ]) &&
+             hasRequiredFields(data, ['id', 'kind', 'title', 'createdBy', 'createdAt']) &&
+             isValidId(templateId) &&
+             data.id is string &&
+             data.id == templateId &&
+             data.kind is string &&
+             data.kind in ['track', 'module'] &&
+             validString(data.title, 1, 200) &&
+             isValidOptionalString(data, 'subject', 0, 100) &&
+             isValidOptionalString(data, 'description', 0, 5000) &&
+             validString(data.createdBy, 1, 120) &&
+             isValidPositiveNumber(data.createdAt) &&
+             (
+               (data.kind == 'track' &&
+                 ('trackData' in data) &&
+                 !('moduleData' in data) &&
+                 isValidTrackTemplateData(data.trackData)) ||
+               (data.kind == 'module' &&
+                 ('moduleData' in data) &&
+                 !('trackData' in data) &&
+                 isValidModuleTemplateData(data.moduleData))
+             );
+    }
+
+    function isValidSubmissionPreview(sub) {
+      return sub is map &&
+             hasOnlyAllowedFields(sub, [
+               'id',
+               'moduleId',
+               'targetType',
+               'targetId',
+               'targetLabel',
+               'fileRef',
+               'submittedAt',
+               'seenByTeacher',
+               'teacherFeedback',
+               'feedbackAt'
+             ]) &&
+             hasRequiredFields(sub, [
+               'id',
+               'moduleId',
+               'targetType',
+               'targetId',
+               'targetLabel',
+               'fileRef',
+               'submittedAt',
+               'seenByTeacher'
+             ]) &&
+             validString(sub.id, 1, 120) &&
+             validString(sub.moduleId, 1, 120) &&
+             sub.targetType is string &&
+             sub.targetType in ['material', 'subtask', 'module'] &&
+             validString(sub.targetId, 1, 120) &&
+             validString(sub.targetLabel, 1, 300) &&
+             sub.fileRef is map &&
+             isValidPositiveNumber(sub.submittedAt) &&
+             sub.seenByTeacher is bool &&
+             isValidOptionalString(sub, 'teacherFeedback', 0, 2000) &&
+             (!('feedbackAt' in sub) || isValidPositiveNumber(sub.feedbackAt));
+    }
+
+    function isValidUnlockRequestPreview(req) {
+      return req is map &&
+             hasOnlyAllowedFields(req, [
+               'id',
+               'targetType',
+               'moduleId',
+               'targetId',
+               'targetLabel',
+               'requestedAt',
+               'resolved',
+               'resolvedAt'
+             ]) &&
+             hasRequiredFields(req, [
+               'id',
+               'targetType',
+               'moduleId',
+               'targetId',
+               'targetLabel',
+               'requestedAt',
+               'resolved'
+             ]) &&
+             validString(req.id, 1, 120) &&
+             req.targetType is string &&
+             req.targetType in ['module', 'solution'] &&
+             validString(req.moduleId, 1, 120) &&
+             validString(req.targetId, 1, 120) &&
+             validString(req.targetLabel, 1, 300) &&
+             isValidPositiveNumber(req.requestedAt) &&
+             req.resolved is bool &&
+             (!('resolvedAt' in req) || isValidPositiveNumber(req.resolvedAt));
+    }
+
+    function isValidLearningPlanGoal(goal) {
+      return goal is map &&
+             hasOnlyAllowedFields(goal, [
+               'targetDate',
+               'goalText',
+               'reflection',
+               'coachingNote',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(goal, ['goalText', 'updatedAt']) &&
+             validString(goal.goalText, 0, 1000) &&
+             isValidOptionalString(goal, 'targetDate', 0, 40) &&
+             isValidOptionalString(goal, 'reflection', 0, 2000) &&
+             isValidOptionalString(goal, 'coachingNote', 0, 2000) &&
+             isValidPositiveNumber(goal.updatedAt);
+    }
+
+    function isValidProgress(data, progressId) {
+      let requiredProgressFields = [
+        'id',
+        'trackId',
+        'classId',
+        'studentCode',
+        'studentName',
+        'moduleStates',
+        'choiceSelections',
+        'submissions',
+        'updatedAt'
+      ];
+      let allowedProgressFields = [
+        'id',
+        'trackId',
+        'classId',
+        'studentCode',
+        'studentName',
+        'moduleStates',
+        'choiceSelections',
+        'submissions',
+        'teacherConfirmedModuleIds',
+        'unlockRequests',
+        'teacherPrivateNotes',
+        'learningPlanGoal',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedProgressFields) &&
+             hasRequiredFields(data, requiredProgressFields) &&
+             isValidProgressDocIdFormat(progressId) &&
+             isValidCompositePartId(data.trackId) &&
+             isValidClassId(data.classId) &&
+             isValidStudentCode(data.studentCode) &&
+             data.id is string &&
+             data.id == progressId &&
+             progressId == (data.trackId + '__' + data.classId + '__' + data.studentCode) &&
+             validString(data.studentName, 1, 120) &&
+             data.moduleStates is map &&
+             data.moduleStates.size() <= 150 &&
+             data.choiceSelections is map &&
+             data.choiceSelections.size() <= 100 &&
+             data.submissions is list &&
+             data.submissions.size() <= 200 &&
+             (data.submissions.size() == 0 || isValidSubmissionPreview(data.submissions[0])) &&
+             (!('teacherConfirmedModuleIds' in data) ||
+               (data.teacherConfirmedModuleIds is list &&
+                data.teacherConfirmedModuleIds.size() <= 150 &&
+                (data.teacherConfirmedModuleIds.size() == 0 ||
+                 isValidId(data.teacherConfirmedModuleIds[0])))) &&
+             (!('unlockRequests' in data) ||
+               (data.unlockRequests is list &&
+                data.unlockRequests.size() <= 200 &&
+                (data.unlockRequests.size() == 0 ||
+                 isValidUnlockRequestPreview(data.unlockRequests[0])))) &&
+             (!('teacherPrivateNotes' in data) ||
+               (data.teacherPrivateNotes is map &&
+                data.teacherPrivateNotes.size() <= 150)) &&
+             (!('learningPlanGoal' in data) ||
+               isValidLearningPlanGoal(data.learningPlanGoal)) &&
+             isValidPositiveNumber(data.updatedAt);
+    }
+
+    function isValidRelease(data, releaseId) {
+      let releaseFields = [
+        'id',
+        'trackId',
+        'classId',
+        'materialSolutions',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, releaseFields) &&
+             hasRequiredFields(data, releaseFields) &&
+             isValidReleaseDocIdFormat(releaseId) &&
+             isValidCompositePartId(data.trackId) &&
+             isValidClassId(data.classId) &&
+             data.id is string &&
+             data.id == releaseId &&
+             releaseId == (data.trackId + '__' + data.classId) &&
+             data.materialSolutions is map &&
+             data.materialSolutions.size() <= 200 &&
+             isValidPositiveNumber(data.updatedAt);
+    }
+
+    function isValidStudent(data, studentId) {
+      let studentFields = [
+        'id',
+        'studentCode',
+        'studentName',
+        'classId',
+        'createdAt'
+      ];
+      return hasOnlyAllowedFields(data, studentFields) &&
+             hasRequiredFields(data, studentFields) &&
+             isValidStudentDocIdFormat(studentId) &&
+             isValidClassId(data.classId) &&
+             isValidStudentCode(data.studentCode) &&
+             data.id is string &&
+             data.id == studentId &&
+             studentId == (data.classId + '__' + data.studentCode) &&
+             validString(data.studentName, 1, 120) &&
+             isValidPositiveNumber(data.createdAt);
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Lernstrecken (Tracks)
+    match /lernlog_tracks/{trackId} {
+      allow get: if isSchoolAppClient() && isValidCompositePartId(trackId);
+      allow list: if isSchoolAppClient();
+      allow create: if isSchoolAppClient() &&
+                       isValidTrack(request.resource.data, trackId);
+      allow update: if isSchoolAppClient() &&
+                       isValidTrack(request.resource.data, trackId) &&
+                       areImmutableFieldsUnchanged(['id', 'createdBy', 'createdAt']);
+      allow delete: if isSchoolAppClient() &&
+                       isValidCompositePartId(trackId) &&
+                       resource != null;
+    }
+
+    // 2. Vorlagen (Track & Module Templates)
+    match /lernlog_templates/{templateId} {
+      allow get: if isSchoolAppClient() && isValidId(templateId);
+      allow list: if isSchoolAppClient();
+      allow create: if isSchoolAppClient() &&
+                       isValidTemplate(request.resource.data, templateId);
+      allow update: if isSchoolAppClient() &&
+                       isValidTemplate(request.resource.data, templateId) &&
+                       areImmutableFieldsUnchanged(['id', 'kind', 'createdBy', 'createdAt']);
+      allow delete: if isSchoolAppClient() &&
+                       isValidId(templateId) &&
+                       resource != null;
+    }
+
+    // 3. Schüler-Lernstände & Abgaben (${trackId}__${classId}__${studentCode})
+    match /lernlog_progress/{progressId} {
+      allow get: if isSchoolAppClient() && isValidProgressDocIdFormat(progressId);
+      allow list: if isSchoolAppClient();
+      allow create: if isSchoolAppClient() &&
+                       isValidProgress(request.resource.data, progressId);
+      allow update: if isSchoolAppClient() &&
+                       isValidProgress(request.resource.data, progressId) &&
+                       areImmutableFieldsUnchanged(['id', 'trackId', 'classId', 'studentCode']);
+      allow delete: if isSchoolAppClient() &&
+                       isValidProgressDocIdFormat(progressId) &&
+                       resource != null;
+    }
+
+    // 4. Klassen-/Einzelfreigaben von Musterlösungen (${trackId}__${classId})
+    match /lernlog_releases/{releaseId} {
+      allow get: if isSchoolAppClient() && isValidReleaseDocIdFormat(releaseId);
+      allow list: if isSchoolAppClient();
+      allow create: if isSchoolAppClient() &&
+                       isValidRelease(request.resource.data, releaseId);
+      allow update: if isSchoolAppClient() &&
+                       isValidRelease(request.resource.data, releaseId) &&
+                       areImmutableFieldsUnchanged(['id', 'trackId', 'classId']);
+      allow delete: if isSchoolAppClient() &&
+                       isValidReleaseDocIdFormat(releaseId) &&
+                       resource != null;
+    }
+
+    // 5. Schüler-Stammdaten / Kürzelverzeichnis (${classId}__${studentCode})
+    match /lernlog_students/{studentId} {
+      allow get: if isSchoolAppClient() && isValidStudentDocIdFormat(studentId);
+      allow list: if isSchoolAppClient();
+      allow create: if isSchoolAppClient() &&
+                       isValidStudent(request.resource.data, studentId);
+      allow update: if isSchoolAppClient() &&
+                       isValidStudent(request.resource.data, studentId) &&
+                       areImmutableFieldsUnchanged(['id', 'studentCode', 'classId', 'createdAt']);
+      allow delete: if isSchoolAppClient() &&
+                       isValidStudentDocIdFormat(studentId) &&
+                       resource != null;
+    }
+
+    // =========================================================================
+    // Default Deny Catch-All (Blocks any unlisted collection or subcollection)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
